@@ -178,8 +178,8 @@ final class AnswerPanelView: NSView {
     var onRetry: (() -> Void)?
     var onInsert: (() -> Void)?
     var onCopy: (() -> Void)?
-    /// Save the try-on image (NSSavePanel) — wired by the flow, which owns
-    /// the last image.
+    /// Save the try-on image to Downloads and open it — wired by the flow,
+    /// which owns the last image.
     var onSave: (() -> Void)?
     var onDismiss: (() -> Void)?
     var onPanelClicked: (() -> Void)?
@@ -997,6 +997,12 @@ final class PaperButton: NSButton {
         super.init(frame: NSRect.zero)
         common()
         attributedTitle = NSAttributedString(string: title, attributes: Self.labelAttributes)
+        // NSButton does not take these in any initializer — they must be
+        // assigned. They were accepted here and dropped, which left every
+        // action-row button (Insert / Copy / Save / Try again) dead: the click
+        // landed on a live-looking capsule and went nowhere.
+        self.target = target
+        self.action = action
     }
 
     required init?(coder: NSCoder) {
@@ -1528,6 +1534,35 @@ final class MicBadgeView: NSControl {
 /// vertical deltas to the scroll view restores it; horizontal deltas stay
 /// with the page so wide math blocks and code fences keep their own scroll.
 final class TranscriptWebView: WKWebView {
+    /// Right-click "Save Image" lands here — wired by ``AnswerWebBridge``,
+    /// which asks the page for the image under the point. The point is in
+    /// view coordinates (y down; WKWebView is flipped).
+    var onSaveImageRequest: ((CGPoint) -> Void)?
+
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+        // WebKit's "Save Image to Downloads" is a private save action that
+        // writes nothing for data: URLs — and the try-on image is a data:
+        // URL, so its item sat there and did nothing. Swap it for ours; the
+        // page holds the bytes and ``AnswerWebBridge.saveImage`` writes them.
+        if let idx = menu.items.firstIndex(where: {
+            $0.identifier?.rawValue == "WKMenuItemIdentifierDownloadImage"
+        }) {
+            let item = NSMenuItem(title: menu.items[idx].title,
+                                  action: #selector(saveImageFromMenu(_:)),
+                                  keyEquivalent: "")
+            item.target = self
+            item.representedObject = NSValue(point: convert(event.locationInWindow, from: nil))
+            menu.removeItem(at: idx)
+            menu.insertItem(item, at: idx)
+        }
+        super.willOpenMenu(menu, with: event)
+    }
+
+    @objc private func saveImageFromMenu(_ sender: NSMenuItem) {
+        guard let value = sender.representedObject as? NSValue else { return }
+        onSaveImageRequest?(value.pointValue)
+    }
+
     override func scrollWheel(with event: NSEvent) {
         if abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) {
             super.scrollWheel(with: event)   // page-owned: math/code blocks scroll horizontally

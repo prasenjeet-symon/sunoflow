@@ -9,7 +9,6 @@
 // the single seam the real client replaces.
 
 import AppKit
-import UniformTypeIdentifiers
 
 /// Raw display capture for a question (F3/A9: the image rides turn 1 only).
 ///
@@ -671,26 +670,52 @@ final class AnswerFlow: NSObject {
         popup.panelView?.showErrorCard(message: error.message) { [weak self] in self?.retry() }
     }
 
-    /// Save the last try-on image through NSSavePanel. The panel is a sheet on
-    /// the popup, so the conversation stays put.
+    /// Save the last try-on image straight to Downloads — no save panel (a
+    /// sheet never presents on this borderless floating panel on macOS 15;
+    /// same trap as the Settings photo picker) — then open it in the default
+    /// browser. A collision-free timestamped name, so saves never overwrite.
     private func saveTryonImage() {
-        guard let image = lastImage else { return }
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = "Suno Try-on"
-        panel.allowedContentTypes = [.png]
-        guard let win = popup.panelView?.window else { return }
-        panel.beginSheetModal(for: win) { [weak self] response in
-            guard response == .OK, let url = panel.url,
-                  let data = PersonPhoto.jpegData(image, quality: 0.95) else { return }
-            do {
-                try data.write(to: url, options: .atomic)
-                AppLog.log("tryon: saved \(url.lastPathComponent)")
-            } catch {
-                NSSound.beep()
-                AppLog.log("tryon: save failed: \(error)")
-            }
+        guard let image = lastImage,
+              let data = PersonPhoto.jpegData(image, quality: 0.95) else { return }
+        let dir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+        let stamp = Self.saveFormatter.string(from: Date())
+        var url = dir.appendingPathComponent("Suno Try-on \(stamp).jpg")
+        var n = 1
+        while FileManager.default.fileExists(atPath: url.path) {
+            url = dir.appendingPathComponent("Suno Try-on \(stamp) (\(n)).jpg")
+            n += 1
+        }
+        do {
+            try data.write(to: url, options: .atomic)
+            AppLog.log("tryon: saved \(url.lastPathComponent)")
+            openInBrowser(url)
+        } catch {
+            NSSound.beep()
+            AppLog.log("tryon: save failed: \(error)")
         }
     }
+
+    /// Open a saved file in the user's default web browser (the request was
+    /// "save and open in the browser"); falls back to the default viewer if
+    /// no browser resolves.
+    private func openInBrowser(_ url: URL) {
+        let http = URL(string: "https://sunoflow.app")!
+        if let browser = NSWorkspace.shared.urlForApplication(toOpen: http) {
+            NSWorkspace.shared.open(
+                [url], withApplicationAt: browser,
+                configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil
+            )
+        } else {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    /// "2026-09-12 16.35" — colon-free so the name is valid on disk.
+    private static let saveFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH.mm.ss"
+        return f
+    }()
 
     /// Observed context for the generation: frontmost app name and window
     /// title, read live at call time (the try-on fires mid-turn, so the target

@@ -636,6 +636,21 @@
     markLatest(box);              // the newest turn is the peek's target
   }
 
+  // The image source under a viewport point (CSS coords), newest first —
+  // "" when the point misses every image. Swift reads the data: URL from
+  // here for right-click "Save Image": WebKit's own save item no-ops for
+  // data: URLs, so the native menu hands the click point over instead.
+  function imageAtPoint(x, y) {
+    var imgs = document.querySelectorAll("img");
+    for (var i = imgs.length - 1; i >= 0; i--) {
+      var r = imgs[i].getBoundingClientRect();
+      if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+        return imgs[i].src;
+      }
+    }
+    return "";
+  }
+
   // ------------------------------------------------------------ session ops
 
   function removeMarker() {
@@ -673,7 +688,8 @@
     showTryonPending: showTryonPending,
     showTryonImage: showTryonImage,
     showTryonSetup: function () { addMarker("info", "Add a photo of yourself in Settings → Try-on, then ask again."); },
-    removeTryonPending: removeTryonPending
+    removeTryonPending: removeTryonPending,
+    imageAtPoint: imageAtPoint
   };
   window.__sunoReady = true;
 })();

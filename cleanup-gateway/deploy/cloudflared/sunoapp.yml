@@ -1,0 +1,25 @@
+# Named Cloudflare tunnel for the sunoapp dev server (port 9599).
+#
+# Public endpoint:
+#   https://sunoapp.ogcode.xyz  ->  http://localhost:9599
+#
+# Tunnel: sunoapp (98ff3acc-cf1f-4b4a-9b4e-63bfe5c248c9), created 2026-09-12.
+# Credentials secret lives in ~/.cloudflared/ — never commit it. Account cert
+# (~/.cloudflared/cert.pem, needed only for `tunnel create` / `route dns`) is
+# also outside version control.
+#
+# DNS route: CNAME sunoapp.ogcode.xyz -> 98ff3acc-cf1f-4b4a-9b4e-63bfe5c248c9.cfargotunnel.com
+# (`cloudflared tunnel route dns` writes CNAMEs into the cert.pem zone — for
+# ogcode.xyz hostnames create the record via the Cloudflare API instead.)
+#
+# SECURITY: whatever answers on localhost:9599 is now reachable from the
+# public internet. Add Cloudflare Access in front of this hostname before
+# sharing the URL.
+
+tunnel: 98ff3acc-cf1f-4b4a-9b4e-63bfe5c248c9
+credentials-file: /Users/prasenjeet/.cloudflared/98ff3acc-cf1f-4b4a-9b4e-63bfe5c248c9.json
+
+ingress:
+  - hostname: sunoapp.ogcode.xyz
+    service: http://localhost:9599
+  - service: http_status:404

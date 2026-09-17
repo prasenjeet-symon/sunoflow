@@ -1802,13 +1802,26 @@ struct SettingsView: View {
         panel.allowsMultipleSelection = false
         panel.allowedContentTypes = [.image]
         panel.message = "Choose a photo of yourself — your face is enough; the item comes from the try-on request."
-        panel.begin { response in
+
+        // Present as a sheet on the settings window. The modeless
+        // NSOpenPanel.begin() shows a proxy panel that never becomes key on
+        // macOS 15 in this hosted window — it opens behind Settings, invisible,
+        // and the row reads as dead. Sheets are exempt (same fix the Answer
+        // popup's save panel already uses); the modeless begin stays as a
+        // fallback for the pathological no-window case.
+        let finish: (NSApplication.ModalResponse) -> Void = { response in
             guard response == .OK, let url = panel.url,
                   let image = NSImage(contentsOf: url) else { return }
             let saved = PersonPhoto.save(image)
+            AppLog.log("tryon: person photo \(saved ? "saved" : "save FAILED")")
             DispatchQueue.main.async {
                 photoExists = saved && PersonPhoto.exists
             }
+        }
+        if let host = SettingsWindowController.shared.window ?? NSApp.keyWindow {
+            panel.beginSheetModal(for: host, completionHandler: finish)
+        } else {
+            panel.begin(completionHandler: finish)
         }
     }
 

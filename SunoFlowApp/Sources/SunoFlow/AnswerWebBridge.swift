@@ -23,7 +23,7 @@ final class AnswerWebBridge: NSObject, WKNavigationDelegate {
     /// constraint; the panel keeps the scroll for overflow.
     var onHeightChanged: ((CGFloat) -> Void)?
 
-    private let webView: WKWebView
+    private let webView: TranscriptWebView
     private var pending: [(AnswerWebBridge) -> Void] = []
 
     /// The height constraint the panel owns; the bridge updates `.constant`
@@ -38,6 +38,12 @@ final class AnswerWebBridge: NSObject, WKNavigationDelegate {
         webView = TranscriptWebView(frame: NSRect(x: 0, y: 0, width: 376, height: 40), configuration: config)
         super.init()
         webView.navigationDelegate = self
+        // Right-click "Save Image" routes here — WebKit's own menu item writes
+        // nothing for data: URLs (what try-on images are), so
+        // TranscriptWebView.willOpenMenu swaps it for one that asks the page.
+        webView.onSaveImageRequest = { [weak self] point in
+            self?.saveImage(at: point)
+        }
         webView.setValue(false, forKey: "drawsBackground") // KVC; no public API pre-macOS 14
         webView.wantsLayer = true
         if let layer = webView.layer {
@@ -310,6 +316,59 @@ final class AnswerWebBridge: NSObject, WKNavigationDelegate {
     func removeTryonPending() {
         whenReady { $0.webView.evaluateJavaScript("window.sunoflow.removeTryonPending()") }
     }
+
+    // MARK: right-click "Save Image"
+
+    /// The bytes of the image under a page point (view coordinates, y down),
+    /// or nil when the point misses every image. The page owns the pixels —
+    /// try-on images are data: URLs — so the hit-test runs there; only data:
+    /// images are supported (the transcript renders no other kind).
+    func imageAtPagePoint(_ point: CGPoint, completion: @escaping (Data?) -> Void) {
+        webView.evaluateJavaScript("window.sunoflow.imageAtPoint(\(point.x), \(point.y))") { result, _ in
+            guard let src = result as? String, src.hasPrefix("data:"),
+                  let comma = src.firstIndex(of: ",") else {
+                completion(nil)
+                return
+            }
+            completion(Data(base64Encoded: String(src[src.index(after: comma)...])))
+        }
+    }
+
+    /// The swapped-in context-menu item's handler: write the clicked image's
+    /// exact bytes to ~/Downloads under the same timestamped, collision-free
+    /// name the try-on Save button uses (PNG here — the bytes are saved as
+    /// they exist in the page, no re-encode).
+    private func saveImage(at point: CGPoint) {
+        imageAtPagePoint(point) { data in
+            guard let data else {
+                NSSound.beep()
+                AppLog.log("answer: right-click found no image to save")
+                return
+            }
+            let dir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+            let stamp = Self.saveImageStamp.string(from: Date())
+            var url = dir.appendingPathComponent("Suno Try-on \(stamp).png")
+            var n = 1
+            while FileManager.default.fileExists(atPath: url.path) {
+                url = dir.appendingPathComponent("Suno Try-on \(stamp) (\(n)).png")
+                n += 1
+            }
+            do {
+                try data.write(to: url, options: .atomic)
+                AppLog.log("answer: saved right-click image → \(url.lastPathComponent)")
+            } catch {
+                NSSound.beep()
+                AppLog.log("answer: save failed: \(error)")
+            }
+        }
+    }
+
+    /// "2026-09-12 16.35" — colon-free so the name is valid on disk.
+    private static let saveImageStamp: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH.mm.ss"
+        return f
+    }()
 
     // MARK: JSON strings for JS literals
 
