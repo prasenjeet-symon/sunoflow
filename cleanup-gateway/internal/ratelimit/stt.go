@@ -73,20 +73,7 @@ func (l *STTLimiter) Middleware(next http.Handler) http.Handler {
 		}
 		meterKey := id.MeterKey()
 
-		used, err := l.store.STTUsageForToday(r.Context(), meterKey)
-		if err != nil {
-			// Fail open on DB error, bounded by the per-minute bucket — same
-			// posture as dictation and answer. Logged so the outage is visible.
-			l.log.Warn("stt daily quota lookup failed; allowing", "err", err)
-			used = 0
-		}
-		if l.hard > 0 && used >= l.hard {
-			l.log.Info("stt hard ceiling reached", "meter", meterKey, "used", used)
-			l.writeLimit(w, 60)
-			return
-		}
-		if used >= l.daily {
-			l.log.Info("stt daily quota exceeded", "meter", meterKey, "used", used)
+		if l.daily <= 0 {
 			l.writeLimit(w, 60)
 			return
 		}
@@ -94,10 +81,17 @@ func (l *STTLimiter) Middleware(next http.Handler) http.Handler {
 			l.writeLimit(w, 1)
 			return
 		}
-
-		// Count when the request enters. Best-effort: a failed write must not
-		// fail a transcription the backend is about to perform.
-		_ = l.store.IncrementSTTUsage(r.Context(), meterKey)
+		reserved, err := l.store.ReserveSTTUsage(r.Context(), meterKey, l.daily, l.hard)
+		if err != nil {
+			l.log.Warn("stt daily quota reservation failed; refusing", "err", err)
+			l.writeLimit(w, 60)
+			return
+		}
+		if !reserved {
+			l.log.Info("stt daily quota exceeded", "meter", meterKey)
+			l.writeLimit(w, 60)
+			return
+		}
 		next.ServeHTTP(w, r)
 	})
 }
