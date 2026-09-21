@@ -71,6 +71,7 @@ final class AccountManager: ObservableObject {
                 guard !Task.isCancelled else { return }
 
                 Keychain.setDeviceKey(key)
+                SentrySupport.setUser(deviceKey: key)
                 self.state = .connected
                 AppLog.log("account: device connected")
             } catch is CancellationError {
@@ -95,6 +96,7 @@ final class AccountManager: ObservableObject {
     func signOutThisMac() {
         pollTask?.cancel()
         Keychain.clearDeviceKey()
+        SentrySupport.setUser(deviceKey: nil)
         entitlementNotice = nil
         state = .notConnected
         AppLog.log("account: device key removed from this Mac")

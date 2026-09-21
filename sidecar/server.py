@@ -23,6 +23,7 @@ from starlette.concurrency import run_in_threadpool
 
 import parakeet_mlx
 
+import observability
 import lease
 import warmstart
 from warmstart import (
@@ -36,6 +37,10 @@ from warmstart import (
 )
 
 MODEL_ID = "mlx-community/parakeet-tdt-0.6b-v3"
+
+# Initialize before FastAPI is constructed so the official integration can
+# observe uncaught route exceptions. It is disabled unless explicitly opted in.
+observability.init_sentry()
 
 # --- Cleanup gateway (hosted) -------------------------------------------------
 # Cleanup/LLM no longer runs locally. The sidecar POSTs the transcript to a
@@ -84,6 +89,10 @@ CLIENT_ID = f"{_CLIENT_OS}/{os.environ.get('SUNOFLOW_VERSION', 'dev')}"
 def _headers(key: str) -> dict:
     """Auth plus the client identity, on every gateway call."""
     return {"Authorization": f"Bearer {key}", "X-SunoFlow-Client": CLIENT_ID}
+
+
+def _set_sentry_user(key: str) -> None:
+    observability.set_user(key)
 
 
 
@@ -1241,6 +1250,7 @@ async def transcribe(
     device_key: str = Header("", alias="X-SunoFlow-Device-Key"),
 ):
     key = device_key.removeprefix("Bearer ").strip()
+    _set_sentry_user(key)
     try:
         return await _transcribe_inner(
             file, cleanup, context, screen, tone, key,
@@ -1615,6 +1625,7 @@ async def control(
     same 402 /transcribe returns.
     """
     key = device_key.removeprefix("Bearer ").strip()
+    _set_sentry_user(key)
     try:
         prior = json.loads(steps) if steps else []
         if not isinstance(prior, list):
@@ -1831,6 +1842,7 @@ async def tryon_route(
     → the same 402 /transcribe returns.
     """
     key = device_key.removeprefix("Bearer ").strip()
+    _set_sentry_user(key)
     try:
         ctx = json.loads(context) if context else {}
         if not isinstance(ctx, dict):
@@ -1989,6 +2001,7 @@ async def answer(
     session. ``image`` rides the FIRST turn of a session only.
     """
     key = device_key.removeprefix("Bearer ").strip()
+    _set_sentry_user(key)
     try:
         turns = json.loads(history) if history else []
         if not isinstance(turns, list):

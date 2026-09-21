@@ -74,6 +74,20 @@ final class SidecarSupervisor {
         let task = Process()
         task.launchPath = exe.path
         task.currentDirectoryURL = exe.deletingLastPathComponent()
+        var environment = ProcessInfo.processInfo.environment
+        let infoKeys = ["SENTRY_ENABLED", "SENTRY_ENVIRONMENT", "SENTRY_RELEASE",
+                        "SENTRY_TRACES_ENABLED", "SENTRY_TRACES_SAMPLE_RATE"]
+        for key in infoKeys {
+            if let value = Bundle.main.object(forInfoDictionaryKey: key) as? String,
+               !value.isEmpty {
+                environment[key] = value
+            }
+        }
+        if let dsn = Bundle.main.object(forInfoDictionaryKey: "SENTRY_SIDECAR_DSN") as? String,
+           !dsn.isEmpty {
+            environment["SENTRY_DSN"] = dsn
+        }
+        task.environment = environment
 
         // Tee stdout/stderr into sidecar.log so a frozen-bundle startup failure
         // is diagnosable (the binary has no console when launched here).

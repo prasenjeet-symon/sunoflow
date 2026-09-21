@@ -15,6 +15,11 @@
 #   SUNOFLOW_NOTARY_PROFILE   (optional) notarytool keychain profile name; if set,
 #                              used instead of APPLE_ID + app-specific password.
 #   SUNOFLOW_APP_PW           app-specific password (only if NOTARY_PROFILE unset)
+#   SUNOFLOW_SENTRY_DSN_APP   Sentry DSN for the native macOS app
+#   SUNOFLOW_SENTRY_DSN_SIDECAR Sentry DSN for the bundled Python sidecar
+#
+# Sentry DSNs are embedded in the signed app as public project identifiers, not
+# authentication secrets. The gateway DSN remains a host deployment secret.
 #
 # If SUNOFLOW_SIGN_IDENTITY is unset or the identity isn't in the keychain, the
 # script falls back to ad-hoc signing and SKIPS notarization — producing an
@@ -25,6 +30,7 @@
 # Usage:
 #   ./release.sh                 # version from Info.plist (CFBundleShortVersionString)
 #   ./release.sh 1.2.3           # explicit version
+#   SUNOFLOW_SENTRY_DSN_APP=... SUNOFLOW_SENTRY_DSN_SIDECAR=... ./release.sh 1.2.3
 #   SUNOFLOW_SIGN_IDENTITY="Developer ID Application: ..." ./release.sh
 #
 # Output: SunoFlow-<version>.dmg (repo root), plus SunoFlow.app/ (intermediate).
@@ -100,6 +106,21 @@ mkdir -p "$BUNDLE/Contents/Resources"
 
 cp "$BUILD_BIN" "$BUNDLE/Contents/MacOS/$APP_NAME"
 cp "$APP_DIR/Resources/Info.plist" "$BUNDLE/Contents/Info.plist"
+
+# Finder-launched apps do not inherit a shell environment. Bake the production
+# Sentry configuration into the app plist, which is also passed to the bundled
+# sidecar by SidecarSupervisor. Refuse a production release with partial setup.
+if [ -z "${SUNOFLOW_SENTRY_DSN_APP:-}" ] || [ -z "${SUNOFLOW_SENTRY_DSN_SIDECAR:-}" ]; then
+    echo "❌ Production release requires SUNOFLOW_SENTRY_DSN_APP and SUNOFLOW_SENTRY_DSN_SIDECAR." >&2
+    exit 1
+fi
+/usr/libexec/PlistBuddy -c "Set :SENTRY_DSN $SUNOFLOW_SENTRY_DSN_APP" \
+    -c "Set :SENTRY_ENABLED true" \
+    -c "Set :SENTRY_ENVIRONMENT production" \
+    -c "Set :SENTRY_RELEASE $VERSION" \
+    -c "Set :SENTRY_SIDECAR_DSN $SUNOFLOW_SENTRY_DSN_SIDECAR" \
+    "$BUNDLE/Contents/Info.plist"
+
 if [ -f "$APP_DIR/Resources/AppIcon.icns" ]; then
     cp "$APP_DIR/Resources/AppIcon.icns" "$BUNDLE/Contents/Resources/AppIcon.icns"
 fi

@@ -17,6 +17,9 @@ if let bundleID = Bundle.main.bundleIdentifier {
     }
 }
 
+SentrySupport.start()
+SentrySupport.setUser(deviceKey: Keychain.deviceKey())
+
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate

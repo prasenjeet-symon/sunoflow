@@ -76,6 +76,19 @@ cat > "$SIDECAR_PLIST" <<PLIST
         <!-- /opt/homebrew/bin is required so parakeet-mlx can find ffmpeg. -->
         <key>PATH</key>
         <string>/opt/homebrew/bin:/opt/homebrew/sbin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+        <!-- Set SUNOFLOW_SENTRY_DSN_SIDECAR before running this script. -->
+        <key>SENTRY_DSN</key>
+        <string>${SUNOFLOW_SENTRY_DSN_SIDECAR:-}</string>
+        <key>SENTRY_ENABLED</key>
+        <string>${SENTRY_ENABLED:-false}</string>
+        <key>SENTRY_ENVIRONMENT</key>
+        <string>${SENTRY_ENVIRONMENT:-development}</string>
+        <key>SENTRY_RELEASE</key>
+        <string>${SENTRY_RELEASE:-dev}</string>
+        <key>SENTRY_TRACES_ENABLED</key>
+        <string>false</string>
+        <key>SENTRY_TRACES_SAMPLE_RATE</key>
+        <string>0</string>
     </dict>
     <key>RunAtLoad</key>
     <true/>
@@ -102,6 +115,22 @@ cat > "$APP_PLIST" <<PLIST
         <string>$APP_BIN</string>
     </array>
     <!-- Start at login, but let the user quit it (no KeepAlive). -->
+    <key>EnvironmentVariables</key>
+    <dict>
+        <!-- Optional local override; production DMGs carry this in Info.plist. -->
+        <key>SENTRY_DSN</key>
+        <string>${SUNOFLOW_SENTRY_DSN_APP:-}</string>
+        <key>SENTRY_ENABLED</key>
+        <string>${SENTRY_ENABLED:-false}</string>
+        <key>SENTRY_ENVIRONMENT</key>
+        <string>${SENTRY_ENVIRONMENT:-development}</string>
+        <key>SENTRY_RELEASE</key>
+        <string>${SENTRY_RELEASE:-dev}</string>
+        <key>SENTRY_TRACES_ENABLED</key>
+        <string>false</string>
+        <key>SENTRY_TRACES_SAMPLE_RATE</key>
+        <string>0</string>
+    </dict>
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>

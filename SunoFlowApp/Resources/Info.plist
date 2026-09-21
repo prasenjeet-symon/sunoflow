@@ -28,5 +28,21 @@
     <string>SunoFlow reads on-screen text (window titles, labels) as context so the cleanup AI can pick the right names and terms for what you're typing into. No screen content is stored or sent anywhere.</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <!-- Sentry DSN/config is non-secret; release.sh supplies the production
+         value so Finder-launched production builds initialize without a shell. -->
+    <key>SENTRY_DSN</key>
+    <string>$(SENTRY_DSN)</string>
+    <key>SENTRY_SIDECAR_DSN</key>
+    <string>$(SENTRY_SIDECAR_DSN)</string>
+    <key>SENTRY_ENABLED</key>
+    <string>$(SENTRY_ENABLED)</string>
+    <key>SENTRY_ENVIRONMENT</key>
+    <string>$(SENTRY_ENVIRONMENT)</string>
+    <key>SENTRY_RELEASE</key>
+    <string>$(SENTRY_RELEASE)</string>
+    <key>SENTRY_TRACES_ENABLED</key>
+    <string>false</string>
+    <key>SENTRY_TRACES_SAMPLE_RATE</key>
+    <string>0</string>
 </dict>
 </plist>
