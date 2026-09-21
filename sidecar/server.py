@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import platform
@@ -514,6 +515,96 @@ model = None
 # the Metal device, which we don't want to pay for if the model isn't present.
 
 
+# --- MLX memory ----------------------------------------------------------------
+# MLX holds freed buffers in a cache for reuse. That cache's limit defaults to
+# MLX's memory limit, which in turn defaults to 1.5x the device's recommended
+# working set — on a 24 GB Apple Silicon Mac, a cache permitted to grow past the
+# size of the machine's RAM. It gives that memory back only once the system is
+# already starved, by which point our own weights have been pushed into swap and
+# every dictation pays to fault 2.3 GB back in.
+#
+# One Parakeet inference leaves nowhere near that much behind: the transients are
+# a few hundred MB at most. So the cache is bounded to something an inference can
+# actually use, and what it leaves is dropped as soon as the transcript is in
+# hand. Neither call changes the transcript — the cache holds buffers that
+# nothing refers to any more.
+MLX_CACHE_LIMIT_BYTES = int(
+    os.environ.get("SUNOFLOW_MLX_CACHE_LIMIT", str(256 * 1024 * 1024))
+)
+
+
+def _tune_mlx_memory() -> None:
+    """Bound MLX's buffer cache. Called once, right after the weights load."""
+    try:
+        import mlx.core as mx
+    except Exception as exc:
+        print(f"MLX memory tuning skipped: {exc}")
+        return
+    try:
+        prev = mx.set_cache_limit(MLX_CACHE_LIMIT_BYTES)
+        print(
+            f"MLX cache limit set to {MLX_CACHE_LIMIT_BYTES} bytes (was {prev})."
+        )
+    except Exception as exc:
+        print(f"Could not set MLX cache limit: {exc}")
+    _wire_mlx_weights(mx)
+
+
+def _wire_mlx_weights(mx) -> None:
+    """Opt-in: ask MLX to keep the weights resident (macOS 15+).
+
+    Off unless SUNOFLOW_MLX_WIRE is set. Bounding the cache above is what stops
+    the sidecar inflating; this is the follow-up to try only if dictation is
+    still slow afterwards. ``set_wired_limit`` is a no-op before macOS 15 and
+    raises if the value exceeds the system's own wired limit, so we ask for the
+    device's recommended working set — the largest figure it documents as safe —
+    and let it reject the value under try/except if the system disagrees.
+    """
+    if os.environ.get("SUNOFLOW_MLX_WIRE", "").strip().lower() not in (
+        "1", "true", "yes", "on",
+    ):
+        return
+    try:
+        limit = int(mx.device_info().get("max_recommended_working_set_size") or 0)
+        if limit <= 0:
+            print("MLX wiring skipped: device reports no recommended working set.")
+            return
+        prev = mx.set_wired_limit(limit)
+        print(f"MLX wired limit set to {limit} bytes (was {prev}).")
+    except Exception as exc:
+        print(f"Could not set MLX wired limit: {exc}")
+
+
+def _clear_mlx_cache() -> None:
+    """Drop what an inference left in MLX's cache. Best-effort, never raises."""
+    try:
+        import mlx.core as mx
+        mx.clear_cache()
+    except Exception as exc:
+        print(f"MLX cache clear skipped: {exc}")
+
+
+def _mlx_memory_stats() -> dict:
+    """MLX's own memory numbers for the health probe, {} when no model is loaded.
+
+    Empty rather than zeroed so a client can tell "MLX is not running" from "MLX
+    is using nothing" — the distinction that makes this worth watching while the
+    cache bound is being tuned.
+    """
+    if model is None:
+        return {}
+    try:
+        import mlx.core as mx
+        return {
+            "active_bytes": int(mx.get_active_memory()),
+            "cache_bytes": int(mx.get_cache_memory()),
+            "peak_bytes": int(mx.get_peak_memory()),
+        }
+    except Exception as exc:
+        print(f"MLX memory stats unavailable: {exc}")
+        return {}
+
+
 def _local_model_complete() -> bool:
     """True if the managed model directory has every file we need."""
     return all(
@@ -540,9 +631,14 @@ if not _warmstart.cut_over and _local_model_complete():
     _warmstart.force_local()
 
 
+# Set when a model load fails, so /health and /model/status can say why instead
+# of only reporting "present, but not loaded". Cleared on every successful load.
+load_error = ""
+
+
 def _load_model_now() -> None:
     """Load the Parakeet model into the global `model`, from disk when available."""
-    global model
+    global model, load_error
     if _local_model_complete():
         print(f"Loading model from {MODEL_DIR} ...")
         model = parakeet_mlx.from_pretrained(MODEL_DIR)
@@ -553,6 +649,33 @@ def _load_model_now() -> None:
         print(f"Managed model not found; loading {MODEL_ID} from HF cache ...")
         model = parakeet_mlx.from_pretrained(MODEL_ID)
         print("Model loaded from HF cache.")
+    load_error = ""
+    # Bound the buffer cache before the first inference can grow it. Only runs on
+    # a load that succeeded — a failure here never gets this far.
+    _tune_mlx_memory()
+
+
+# The event loop, published by lifespan before any download worker can run.
+_loop_holder = {"loop": None}
+
+
+def _load_model_after_download() -> None:
+    """Worker-thread entry point: publish the load on the event-loop thread.
+
+    Never load MLX from the downloader thread. MLX's default stream is
+    thread-local, so a model loaded there is not usable by the loop thread that
+    actually serves dictation.
+    """
+    _loop_holder["loop"].call_soon_threadsafe(_load_model_on_loop)
+
+
+def _load_model_on_loop() -> None:
+    global load_error
+    try:
+        _load_model_now()
+    except Exception as exc:
+        load_error = str(exc)
+        print(f"Could not load model after download: {exc}")
 
 
 # --- Background model download -------------------------------------------------
@@ -627,7 +750,7 @@ def _run_download() -> None:
 
         with _dl_lock:
             _dl_state.update(phase="loading", current_file="")
-        _load_model_now()
+        _load_model_after_download()
         with _dl_lock:
             _dl_state.update(phase="done", active=False)
     except Exception as exc:
@@ -641,13 +764,23 @@ def _run_download() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global model
+    global model, load_error
+    # Published before the first request, so a download worker started by one can
+    # post its load back onto this thread.
+    _loop_holder["loop"] = asyncio.get_running_loop()
     try:
         _load_model_now()
     except Exception as exc:
         # If the model can't be loaded (e.g. nothing in the managed dir AND the
         # HF cache is empty / offline), don't crash the whole sidecar — the user
         # can trigger a download from the dashboard and we'll load on demand.
+        #
+        # Recorded, not merely printed. A startup load failure with the files
+        # already on disk is the one case the client had no words for: it saw
+        # "present, not loaded" and offered to restart an engine that was
+        # already running.
+        if not load_error:
+            load_error = str(exc)
         print(f"Could not load model at startup: {exc}")
         model = None
     # Keep the gateway TLS connection warm so dictations after an idle gap don't
@@ -667,6 +800,13 @@ def health():
         "status": "ok",
         "model_loaded": model is not None,
         "model_present": _local_model_complete(),
+        # Why a present model failed to start. Carried on the liveness probe as
+        # well as /model/status so an always-on health poll can tell "not
+        # downloaded yet" from "downloaded, but it will not start".
+        "load_error": load_error,
+        # MLX's own memory accounting, while the buffer-cache bound is tuned.
+        # Additive — older clients ignore it; {} when no model is loaded.
+        "memory": _mlx_memory_stats(),
     }
 
 
@@ -1041,6 +1181,8 @@ def _local_transcribe(path: str) -> str:
     except Exception as exc:
         print(f"Transcription failed, returning empty: {exc}")
         return ""
+    finally:
+        _clear_mlx_cache()
 
 
 def _local_transcribe_timed(path: str, audio_seconds) -> tuple:
@@ -1055,6 +1197,9 @@ def _local_transcribe_timed(path: str, audio_seconds) -> tuple:
     except Exception as exc:
         print(f"Shadow local transcription failed: {exc}")
         return "", float("inf")
+    finally:
+        # After the clock is read, so the clear is not charged to the RTF.
+        _clear_mlx_cache()
     return text, real_time_factor(time.perf_counter() - t0, audio_seconds)
 
 
@@ -1171,7 +1316,18 @@ async def _transcribe_inner(
             )
             timings["cloud_stt_ms"] = (time.perf_counter() - _t) * 1000
             used_gateway_stt = True
-            stt_source = "cloud"
+            if not raw_text:
+                # Provider/quota outages must not silently erase dictation.
+                # Prefer a local result when the model is usable, and pause
+                # cloud routing so every subsequent request does not repeat the
+                # same failed provider call.
+                _warmstart.record_cloud_failure()
+                raw_text = _local_transcribe(tmp_path)
+                if not raw_text:
+                    print("Cloud STT failed and local STT was unavailable; returning empty transcript")
+                stt_source = "local" if raw_text else "cloud"
+            else:
+                stt_source = "cloud"
 
         elif route == ROUTE_LOCAL:
             # MLX's default stream is thread-local, so transcribe must run on the
@@ -1198,9 +1354,9 @@ async def _transcribe_inner(
                 raw_text = cloud_text
                 stt_source = "cloud"
             else:
-                # Cloud missed this one (a lease-covered outage): fall back to the
-                # local result we already produced rather than dropping the
-                # dictation. No sample recorded — nothing to compare against.
+                # Cloud missed this one: stop spending cloud quota while the
+                # provider is unhealthy and preserve the local dictation.
+                _warmstart.record_cloud_failure()
                 raw_text = local_text
                 stt_source = "local"
     finally:
@@ -1980,6 +2136,10 @@ def model_status():
         "overall_done": snap["overall_done"],
         "overall_total": snap["overall_total"],
         "error": snap["error"],
+        # Distinct from ``error``: that one is about fetching the files, this one
+        # about starting them. By the time a load fails the download has already
+        # succeeded, and telling the user to download again would not fix it.
+        "load_error": load_error,
         "model_dir": MODEL_DIR,
         "model_id": MODEL_ID,
         # Warm-start state so the app can show a "Cloud → On-device" banner.
