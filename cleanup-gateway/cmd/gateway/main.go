@@ -18,6 +18,7 @@ import (
 	"github.com/sunoflow/cleanup-gateway/internal/analytics"
 	"github.com/sunoflow/cleanup-gateway/internal/backend"
 	"github.com/sunoflow/cleanup-gateway/internal/config"
+	"github.com/sunoflow/cleanup-gateway/internal/observability"
 	"github.com/sunoflow/cleanup-gateway/internal/ratelimit"
 	"github.com/sunoflow/cleanup-gateway/internal/server"
 	"github.com/sunoflow/cleanup-gateway/internal/store"
@@ -31,6 +32,13 @@ func main() {
 	}
 
 	logger := newLogger(cfg.LogLevel)
+
+	closeSentry, err := observability.Init()
+	if err != nil {
+		logger.Error("could not initialize Sentry", "err", err)
+		os.Exit(1)
+	}
+	defer closeSentry()
 
 	// Open the key store.
 	st, err := store.New(cfg.DBPath)
@@ -210,7 +218,7 @@ func main() {
 		logger.Warn("FIREBASE_PROJECT not set — subscriptions are NOT enforced")
 	}
 
-	handler := server.NewMux(srv, limiter, answerLimiter, sttLimiter, controlLimiter, tryonLimiter, cfg.AdminToken, accounts)
+	handler := observability.Middleware(server.NewMux(srv, limiter, answerLimiter, sttLimiter, controlLimiter, tryonLimiter, cfg.AdminToken, accounts))
 
 	httpServer := &http.Server{
 		Addr:              cfg.GatewayAddr,

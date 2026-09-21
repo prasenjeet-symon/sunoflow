@@ -47,6 +47,13 @@ DB_PATH=/var/lib/sunoflow-gateway/keys.db
 LOG_LEVEL=info
 POSTHOG_API_KEY=                      # empty = analytics off, nothing is sent
 POSTHOG_HOST=https://us.i.posthog.com # or https://eu.i.posthog.com
+# Sentry engineering telemetry. The DSN is safe to ship; keep this env file 600.
+SENTRY_DSN=<Go gateway Sentry DSN>
+SENTRY_ENABLED=true
+SENTRY_ENVIRONMENT=production
+SENTRY_RELEASE=<gateway release/version>
+SENTRY_TRACES_ENABLED=false
+SENTRY_TRACES_SAMPLE_RATE=0
 DEFAULT_QUOTA_RPM=60
 DEFAULT_QUOTA_DAILY=5000
 ```
@@ -59,9 +66,14 @@ legacy key, which belongs to no account).
 
 ## Install
 
+Before starting the service, populate the Sentry values above from the Sentry project settings. Do not put them in the unit file, shell history, or the repository. The gateway DSN is the only one used on the server; the macOS and sidecar DSNs are supplied to `release.sh` as `SUNOFLOW_SENTRY_DSN_APP` and `SUNOFLOW_SENTRY_DSN_SIDECAR`.
+
 ```sh
 sudo cp sunoflow-gateway /usr/local/bin/
 sudo cp deploy/gateway.service /etc/systemd/system/
+# Store SENTRY_DSN and GEMINI_API_KEY only in /etc/sunoflow/gateway.env.
+sudo chown sunoflow:sunoflow /etc/sunoflow/gateway.env
+sudo chmod 600 /etc/sunoflow/gateway.env
 sudo cp deploy/nginx.conf /etc/nginx/sites-available/sunoflow
 sudo ln -sf /etc/nginx/sites-available/sunoflow /etc/nginx/sites-enabled/sunoflow
 sudo systemctl daemon-reload
