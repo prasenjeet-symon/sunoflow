@@ -242,9 +242,47 @@ func (s *Store) STTUsageForToday(ctx context.Context, keyID string) (int, error)
 	return count, nil
 }
 
-// IncrementSTTUsage bumps the per-key per-day STT counter. Best-effort at the
-// call site: a failed write must not fail a transcription the backend is about
-// to perform.
+// ReserveSTTUsage atomically reserves both the account allowance and the
+// gateway-wide ceiling. The two writes share one transaction, so concurrent
+// accounts cannot race past the provider's global budget.
+//
+// Returns false when either limit is already spent. The caller must treat a
+// false with a nil error as "quota exhausted" and an error as "cannot meter" —
+// both refuse the request rather than serving it unmetered.
+func (s *Store) ReserveSTTUsage(ctx context.Context, keyID string, accountLimit, globalLimit int) (bool, error) {
+	day := time.Now().UTC().Format("2006-01-02")
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("reserve stt usage transaction: %w", err)
+	}
+	reserve := func(id string, limit int) (bool, error) {
+		res, err := tx.ExecContext(ctx,
+			`INSERT INTO stt_usage (key_id, day, count) VALUES (?, ?, 1)
+			 ON CONFLICT(key_id, day) DO UPDATE SET count = count + 1 WHERE count < ?`,
+			id, day, limit)
+		if err != nil {
+			return false, err
+		}
+		n, err := res.RowsAffected()
+		return n > 0, err
+	}
+	ok, err := reserve(keyID, accountLimit)
+	if err == nil && ok && globalLimit > 0 {
+		ok, err = reserve("__gateway__", globalLimit)
+	}
+	if err != nil || !ok {
+		_ = tx.Rollback()
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit stt usage reservation: %w", err)
+	}
+	return true, nil
+}
+
+// IncrementSTTUsage bumps the per-key per-day STT counter. Superseded by
+// ReserveSTTUsage on the metered path, which counts the request as it is
+// admitted; retained for inspection tooling.
 func (s *Store) IncrementSTTUsage(ctx context.Context, keyID string) error {
 	day := time.Now().UTC().Format("2006-01-02")
 	_, err := s.db.ExecContext(ctx,

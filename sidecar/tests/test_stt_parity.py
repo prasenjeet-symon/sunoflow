@@ -162,3 +162,98 @@ def test_local_route_when_consent_off(route, gateway, monkeypatch):
     assert resp.json()["raw"] == "local words"
     assert resp.json()["cleaned"] == "LOCAL CLEANED"
     assert gateway.last_request()["stt_source"] == "local"
+
+
+# --- internals the client-level tests above cannot reach ----------------------
+#
+# Everything above drives transcribe_with_gateway and the route's happy paths.
+# Neither reaches the two fixes that were recently ported into the monolith, and
+# a green run is exactly what let those fixes sit in the split tree while the
+# frozen copy kept dropping dictation. These assert the monolith itself.
+
+def test_warmstart_mirror_has_not_drifted():
+    """sidecar/warmstart.py is a hand-kept mirror; prove it is still identical.
+
+    The cloud-failure cooldown lives here, so a drifting copy silently loses the
+    fix on whatever platform imports the stale one. Everything from the module
+    docstring on must match byte for byte; only the "# MIRROR of ..." header
+    above it may differ.
+    """
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    shared = os.path.join(root, "sidecars", "shared", "warmstart.py")
+    body = open(shared, encoding="utf-8").read()
+    start = body.index('"""')
+    mirror = open(mac_warmstart.__file__, encoding="utf-8").read()
+    assert body[start:] == mirror[mirror.index('"""'):]
+
+
+def test_a_cloud_miss_stops_retrying_the_provider(route, gateway, monkeypatch):
+    """An empty cloud transcript must engage the cooldown, not just return empty.
+
+    Otherwise every subsequent dictation repeats the same failing provider call
+    for as long as the outage lasts.
+    """
+    monkeypatch.setattr(mac, "model", None)  # local not loaded → cloud route
+    gateway.replies(200, {"transcript": "", "lease": gateway.issue_lease(KEY)})
+    resp = route(cleanup=True, allow_cloud=True)
+    assert resp.status_code == 200, resp.text
+    # The provider is now presumed unhealthy: the next request waits instead of
+    # paying for the same failing call.
+    assert mac._warmstart.route(consent=True, model_loaded=False) == mac_warmstart.ROUTE_WAIT
+
+
+def test_shadow_cloud_miss_keeps_the_local_dictation(route, gateway, monkeypatch):
+    """Cloud is authoritative during shadow — but a miss must not erase words.
+
+    The local transcript already exists in this branch, so the dictation is
+    preserved and handed to cleanup as local, not dropped.
+    """
+    monkeypatch.setattr(mac, "model", _FakeModel("local words"))
+    gateway.replies(200, {"transcript": "", "lease": gateway.issue_lease(KEY)})
+    resp = route(cleanup=True, allow_cloud=True)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["raw"] == "local words"
+    assert gateway.last_request()["stt_source"] == "local"
+    assert mac._warmstart.route(consent=True, model_loaded=True) == mac_warmstart.ROUTE_LOCAL
+
+
+class _FakeLoop:
+    def __init__(self):
+        self.posted = []
+
+    def call_soon_threadsafe(self, fn):
+        self.posted.append(fn)
+
+
+def test_download_thread_publishes_the_load_on_the_loop(route, monkeypatch, tmp_path):
+    """MLX must never be loaded from the downloader thread.
+
+    Its default stream is thread-local, so a model loaded there is unusable by
+    the loop thread that serves dictation — and the failure is silent, which is
+    why the download worker's call site is pinned rather than trusted.
+    """
+    monkeypatch.setattr(mac, "MODEL_FILES", [])       # nothing to fetch
+    monkeypatch.setattr(mac, "MODEL_DIR", str(tmp_path))
+    monkeypatch.setattr(mac, "_dl_state", dict(mac._dl_state))
+    loop = _FakeLoop()
+    monkeypatch.setitem(mac._loop_holder, "loop", loop)
+    loaded_directly = []
+    monkeypatch.setattr(mac, "_load_model_now", lambda: loaded_directly.append(True))
+
+    mac._run_download()
+
+    assert loaded_directly == []                       # never on this thread
+    assert loop.posted == [mac._load_model_on_loop]
+
+
+def test_a_failed_post_download_load_is_recorded(monkeypatch):
+    """The failure has to be reported, not merely printed: /health and
+    /model/status read ``load_error`` to tell "not downloaded" from
+    "downloaded, but it will not start"."""
+    monkeypatch.setattr(mac, "load_error", "")
+    monkeypatch.setattr(
+        mac, "_load_model_now",
+        lambda: (_ for _ in ()).throw(RuntimeError("Metal device lost")),
+    )
+    mac._load_model_on_loop()
+    assert "Metal device lost" in mac.load_error

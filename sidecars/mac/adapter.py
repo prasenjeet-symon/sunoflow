@@ -45,6 +45,8 @@ class ParakeetMlxAdapter(SttAdapter):
 
     def __init__(self):
         self.model = None
+        self.load_error = ""
+        self._load_scheduler = self.load
         self._dl_lock = threading.Lock()
         self._dl_state = {
             "active": False,
@@ -58,6 +60,9 @@ class ParakeetMlxAdapter(SttAdapter):
         }
 
     # --- SttAdapter: model lifecycle -------------------------------------------
+
+    def set_load_scheduler(self, scheduler) -> None:
+        self._load_scheduler = scheduler
 
     def is_loaded(self) -> bool:
         return self.model is not None
@@ -171,7 +176,9 @@ class ParakeetMlxAdapter(SttAdapter):
 
             with self._dl_lock:
                 self._dl_state.update(phase="loading", current_file="")
-            self.load()
+            # Never load MLX from this downloader thread. The shared app's
+            # scheduler posts the load to the event-loop thread.
+            self._load_scheduler()
             with self._dl_lock:
                 self._dl_state.update(phase="done", active=False)
         except Exception as exc:

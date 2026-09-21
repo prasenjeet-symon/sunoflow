@@ -9,6 +9,7 @@ What stays platform-specific (lives in the adapter, NOT here):
   - model loading, inference, and the model's on-disk location
   - the model download manager (file manifest + source URLs differ per platform)
 """
+import asyncio
 import json
 import os
 import tempfile
@@ -131,6 +132,15 @@ class SttAdapter:
         """
         raise NotImplementedError
 
+    def set_load_scheduler(self, scheduler) -> None:
+        """Set the thread on which a post-download model load must run.
+
+        MLX models must be loaded and used on the same event-loop thread. The
+        download itself may run in a worker, but adapters must not call ``load``
+        from that worker. Platforms without this constraint may ignore it.
+        """
+        return None
+
 
 def create_app(adapter: SttAdapter, corrections_path: str) -> FastAPI:
     """Build the FastAPI app with all routes wired to ``adapter`` and the
@@ -138,6 +148,21 @@ def create_app(adapter: SttAdapter, corrections_path: str) -> FastAPI:
     """
     corrections = Corrections(corrections_path)
     recent_transcripts: "deque[str]" = deque(maxlen=RECENT_HISTORY_N)
+
+    # Set by lifespan before download workers can start. Adapters use this to
+    # publish a post-download load on the event-loop thread.
+    loop_holder = {"loop": None}
+
+    def schedule_model_load():
+        def load_on_loop():
+            try:
+                adapter.load()
+            except Exception as exc:
+                adapter.load_error = str(exc)
+                print(f"Could not load model after download: {exc}")
+        loop_holder["loop"].call_soon_threadsafe(load_on_loop)
+
+    adapter.set_load_scheduler(schedule_model_load)
 
     # Warm-start controller: routes dictation cloud→local while the model
     # downloads, validates local against the cloud, and cuts over. Its cutover
@@ -184,6 +209,7 @@ def create_app(adapter: SttAdapter, corrections_path: str) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        loop_holder["loop"] = asyncio.get_running_loop()
         try:
             adapter.load()
         except Exception as exc:
@@ -323,7 +349,18 @@ def create_app(adapter: SttAdapter, corrections_path: str) -> FastAPI:
                     transcribe_with_gateway, upload_bytes, key, upload_fmt, ""
                 )
                 used_gateway_stt = True
-                stt_source = "cloud"
+                if not raw_text:
+                    # Provider/quota outages must not silently erase dictation.
+                    # Prefer a local result when the model is usable, and pause
+                    # cloud routing so every subsequent request does not repeat
+                    # the same failed provider call.
+                    warmstart.record_cloud_failure()
+                    raw_text = _local_transcribe(tmp_path)
+                    if not raw_text:
+                        print("Cloud STT failed and local STT was unavailable; returning empty transcript")
+                    stt_source = "local" if raw_text else "cloud"
+                else:
+                    stt_source = "cloud"
 
             elif route == ROUTE_LOCAL:
                 raw_text = _local_transcribe(tmp_path)
@@ -344,10 +381,9 @@ def create_app(adapter: SttAdapter, corrections_path: str) -> FastAPI:
                     raw_text = cloud_text
                     stt_source = "cloud"
                 else:
-                    # Cloud missed this one (a lease-covered outage): fall back to
-                    # the local result we already produced rather than dropping the
-                    # dictation. No sample is recorded — there was nothing to
-                    # compare local against.
+                    # Cloud missed this one: stop spending cloud quota while the
+                    # provider is unhealthy and preserve the local dictation.
+                    warmstart.record_cloud_failure()
                     raw_text = local_text
                     stt_source = "local"
         finally:

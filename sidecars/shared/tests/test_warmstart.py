@@ -52,6 +52,59 @@ def test_route_local_after_cutover_is_sticky():
     assert c.route(consent=True, model_loaded=True) == ROUTE_LOCAL
 
 
+# --- cloud failure cooldown ---------------------------------------------------
+
+class _Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+
+def test_a_cloud_failure_closes_the_cloud_path_until_the_cooldown_expires():
+    clock = _Clock()
+    c = WarmStartController(enabled=True, clock=clock, cloud_failure_cooldown=60.0)
+    assert c.route(consent=True, model_loaded=False) == ROUTE_CLOUD
+
+    c.record_cloud_failure()
+    # A failing provider must not be retried on every dictation; with no local
+    # model the only honest answer is "wait for local".
+    assert c.route(consent=True, model_loaded=False) == ROUTE_WAIT
+
+    clock.now = 59.9
+    assert c.route(consent=True, model_loaded=False) == ROUTE_WAIT
+    # The retry is allowed again only once the cooldown has elapsed.
+    clock.now = 60.0
+    assert c.route(consent=True, model_loaded=False) == ROUTE_CLOUD
+
+
+def test_cloud_failure_with_a_local_model_serves_local_not_cloud():
+    c = WarmStartController(enabled=True, cloud_failure_cooldown=60.0)
+    c.record_cloud_failure()
+    # Shadow would call the cloud for a reference; a known-bad provider must not
+    # be asked, so this is local rather than shadow.
+    assert c.route(consent=True, model_loaded=True) == ROUTE_LOCAL
+
+
+def test_the_cooldown_is_per_failure_not_a_one_shot():
+    clock = _Clock()
+    c = WarmStartController(enabled=True, clock=clock, cloud_failure_cooldown=10.0)
+    c.record_cloud_failure()
+    clock.now = 5.0
+    c.record_cloud_failure()          # a second failure re-arms from now
+    clock.now = 12.0
+    assert c.route(consent=True, model_loaded=False) == ROUTE_WAIT
+    clock.now = 15.0
+    assert c.route(consent=True, model_loaded=False) == ROUTE_CLOUD
+
+
+def test_a_zero_cooldown_never_suppresses_cloud():
+    c = WarmStartController(enabled=True, cloud_failure_cooldown=0.0)
+    c.record_cloud_failure()
+    assert c.route(consent=True, model_loaded=False) == ROUTE_CLOUD
+
+
 # --- word_agreement -----------------------------------------------------------
 
 def test_agreement_identical_and_empty():

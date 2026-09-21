@@ -1,3 +1,10 @@
+# MIRROR of sidecars/shared/warmstart.py — do not edit one without the other.
+#
+# The macOS sidecar is still the single-file server.py (that is what release.sh
+# freezes), so it cannot import from the sidecars/ package tree. The two copies
+# are kept byte-identical below this header and a test asserts it, because the
+# last time these trees drifted apart the Windows build shipped with no
+# entitlement checking at all.
 """Warm-start STT controller — cloud-first dictation that migrates to on-device.
 
 The problem this solves: a new install cannot dictate until the local model has
@@ -49,6 +56,7 @@ ROUTE_LOCAL = "local"    # on-device only; the cloud path is done
 DEFAULT_RTF_TARGET = 1.0    # local must transcribe at least as fast as real time
 DEFAULT_MIN_AGREEMENT = 0.80  # word-level similarity to the cloud reference
 DEFAULT_MIN_SAMPLES = 3     # consecutive good comparisons required to cut over
+DEFAULT_CLOUD_FAILURE_COOLDOWN = 60.0
 
 _WORD_RE = re.compile(r"\w+")
 
@@ -124,6 +132,7 @@ class WarmStartController:
         min_samples: int = DEFAULT_MIN_SAMPLES,
         state_path: str = None,
         clock=time.monotonic,
+        cloud_failure_cooldown: float = DEFAULT_CLOUD_FAILURE_COOLDOWN,
     ):
         # enabled is the master switch: False when no cloud STT is configured
         # (dev, or a deployment that never turned it on), so the controller
@@ -134,6 +143,8 @@ class WarmStartController:
         self._min_samples = max(1, int(min_samples))
         self._state_path = state_path
         self._clock = clock
+        self._cloud_failure_cooldown = max(0.0, float(cloud_failure_cooldown))
+        self._cloud_failed_until = 0.0
 
         self._lock = threading.Lock()
         # Keep a few more than needed so a snapshot can show recent history, but
@@ -158,6 +169,7 @@ class WarmStartController:
             min_samples=_env_int("SUNOFLOW_STT_MIN_SAMPLES", DEFAULT_MIN_SAMPLES),
             state_path=state_path,
             clock=clock,
+            cloud_failure_cooldown=_env_float("SUNOFLOW_STT_FAILURE_COOLDOWN", DEFAULT_CLOUD_FAILURE_COOLDOWN),
         )
 
     def route(self, *, consent: bool, model_loaded: bool) -> str:
@@ -180,13 +192,18 @@ class WarmStartController:
             # momentarily not loaded (a reload), routing local yields today's
             # soft-empty rather than silently reopening the cloud path.
             return ROUTE_LOCAL
-        can_cloud = self._enabled and consent
+        can_cloud = self._enabled and consent and self._clock() >= self._cloud_failed_until
         if model_loaded:
             # Local is available. Validate it against the cloud when we still
             # can; otherwise it is simply the answer.
             return ROUTE_SHADOW if can_cloud else ROUTE_LOCAL
         # No local model yet.
         return ROUTE_CLOUD if can_cloud else ROUTE_WAIT
+
+    def record_cloud_failure(self) -> None:
+        """Temporarily stop retrying a failing provider and prefer local/wait."""
+        with self._lock:
+            self._cloud_failed_until = self._clock() + self._cloud_failure_cooldown
 
     def record_shadow(self, *, rtf: float, agreement: float) -> bool:
         """Record one local-vs-cloud comparison. Returns True iff it cut over.
