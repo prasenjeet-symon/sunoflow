@@ -106,6 +106,7 @@ internal sealed class OnboardingForm : Form
         _levelTimer.Tick += (s, e) => UpdateLevelMeter();
 
         AccountManager.Shared.Changed += OnAccountChanged;
+        Theme.Changed += OnThemeChanged;
 
         ShowStep(Step.Welcome);
     }
@@ -145,10 +146,31 @@ internal sealed class OnboardingForm : Form
         Relayout();
     }
 
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        Theme.ApplyWindowChrome(this);
+    }
+
+    /// <summary>Repaints the chrome and rebuilds the current step after a
+    /// light/dark switch, so controls that cached a colour when they were built
+    /// come back against the new palette.</summary>
+    private void ApplyTheme()
+    {
+        BackColor = Theme.Paper;
+        _host.BackColor = Theme.Paper;
+        _content.BackColor = Theme.Paper;
+        ShowStep(_step);
+        Theme.ApplyWindowChrome(this);
+    }
+
+    private void OnThemeChanged(object? sender, EventArgs e) => OnUi(ApplyTheme);
+
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
         Application.RemoveMessageFilter(_wheel);
         AccountManager.Shared.Changed -= OnAccountChanged;
+        Theme.Changed -= OnThemeChanged;
         // Whatever happens, the shortcut goes back to dictating and the probe
         // microphone is released. Leaving either behind would break the app for
         // someone who closes the wizard with the X.

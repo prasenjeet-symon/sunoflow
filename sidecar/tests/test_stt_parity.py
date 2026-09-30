@@ -74,9 +74,14 @@ def test_refusal_raises_not_entitled(gateway, status, error):
         mac.transcribe_with_gateway(AUDIO, key=KEY)
 
 
-def test_outage_with_valid_lease_returns_empty(gateway):
+def test_outage_with_valid_lease_reports_failure(gateway):
     gateway.bank_lease(KEY)
     gateway.replies(503, {"error": "upstream"})
+    assert mac.transcribe_with_gateway(AUDIO, key=KEY) is None
+
+
+def test_silence_is_an_empty_transcript_not_a_failure(gateway):
+    gateway.replies(200, {"transcript": "", "lease": gateway.issue_lease(KEY)})
     assert mac.transcribe_with_gateway(AUDIO, key=KEY) == ""
 
 
@@ -125,12 +130,15 @@ def route(gateway, monkeypatch, request):
     client = TestClient(mac.app)
     request.addfinalizer(client.close)
 
-    def post(cleanup=True, allow_cloud=False, key=KEY):
+    def post(cleanup=True, allow_cloud=False, key=KEY, screen_image=None):
         headers = {"X-SunoFlow-Device-Key": f"Bearer {key}"} if key is not None else {}
+        data = {"context": "", "screen": "", "allow_cloud": "true" if allow_cloud else "false"}
+        if screen_image is not None:
+            data["screen_image"] = screen_image
         return client.post(
             f"/transcribe?cleanup={'true' if cleanup else 'false'}",
             files={"file": ("audio.wav", _wav_bytes(), "audio/wav")},
-            data={"context": "", "screen": "", "allow_cloud": "true" if allow_cloud else "false"},
+            data=data,
             headers=headers,
         )
 
@@ -164,6 +172,23 @@ def test_local_route_when_consent_off(route, gateway, monkeypatch):
     assert gateway.last_request()["stt_source"] == "local"
 
 
+def test_a_large_screen_image_reaches_cleanup(route, gateway, monkeypatch):
+    """The screenshot fallback must survive the multipart parser.
+
+    It is a base64 JPEG, routinely larger than the 1 MB cap Starlette puts on a
+    single non-file multipart field by default; at that default the whole
+    dictation was rejected with "Part exceeded maximum size of 1024KB." before
+    cleanup ran — dropping both the words and the screenshot.
+    """
+    monkeypatch.setattr(mac, "model", _FakeModel("local words"))
+    gateway.replies(200, {"cleaned": "CLEANED", "lease": gateway.issue_lease(KEY)})
+    screen_image = base64.b64encode(b"x" * (2 << 20)).decode()
+    resp = route(cleanup=True, allow_cloud=False, screen_image=screen_image)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["cleaned"] == "CLEANED"
+    assert gateway.last_request()["screen_image"] == screen_image
+
+
 # --- internals the client-level tests above cannot reach ----------------------
 #
 # Everything above drives transcribe_with_gateway and the route's happy paths.
@@ -187,14 +212,15 @@ def test_warmstart_mirror_has_not_drifted():
     assert body[start:] == mirror[mirror.index('"""'):]
 
 
-def test_a_cloud_miss_stops_retrying_the_provider(route, gateway, monkeypatch):
-    """An empty cloud transcript must engage the cooldown, not just return empty.
+def test_a_cloud_outage_stops_retrying_the_provider(route, gateway, monkeypatch):
+    """A failed cloud call must engage the cooldown, not just return empty.
 
     Otherwise every subsequent dictation repeats the same failing provider call
     for as long as the outage lasts.
     """
     monkeypatch.setattr(mac, "model", None)  # local not loaded → cloud route
-    gateway.replies(200, {"transcript": "", "lease": gateway.issue_lease(KEY)})
+    gateway.bank_lease(KEY)
+    gateway.replies(503, {"error": "upstream"})
     resp = route(cleanup=True, allow_cloud=True)
     assert resp.status_code == 200, resp.text
     # The provider is now presumed unhealthy: the next request waits instead of
@@ -202,14 +228,40 @@ def test_a_cloud_miss_stops_retrying_the_provider(route, gateway, monkeypatch):
     assert mac._warmstart.route(consent=True, model_loaded=False) == mac_warmstart.ROUTE_WAIT
 
 
-def test_shadow_cloud_miss_keeps_the_local_dictation(route, gateway, monkeypatch):
-    """Cloud is authoritative during shadow — but a miss must not erase words.
+def test_silence_leaves_the_cloud_open(route, gateway, monkeypatch):
+    """An empty transcript is the provider hearing no speech, not an outage.
+
+    A new install is pressed without speaking all the time; pausing the cloud
+    over it dropped the next minute of dictation while the model downloaded.
+    """
+    monkeypatch.setattr(mac, "model", None)
+    gateway.replies(200, {"transcript": "", "lease": gateway.issue_lease(KEY)})
+    resp = route(cleanup=True, allow_cloud=True)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["raw"] == ""
+    assert mac._warmstart.route(consent=True, model_loaded=False) == mac_warmstart.ROUTE_CLOUD
+
+
+def test_shadow_silence_is_served_as_silence_and_not_scored(route, gateway, monkeypatch):
+    """The cloud's "" stays authoritative over whatever local heard in a silent
+    clip, and a clip with nothing in it is no evidence about the local model."""
+    monkeypatch.setattr(mac, "model", _FakeModel("thank you"))
+    gateway.replies(200, {"transcript": "", "lease": gateway.issue_lease(KEY)})
+    resp = route(cleanup=True, allow_cloud=True)
+    assert resp.json()["raw"] == ""
+    assert mac._warmstart.snapshot()["samples"] == 0
+    assert mac._warmstart.route(consent=True, model_loaded=True) == mac_warmstart.ROUTE_SHADOW
+
+
+def test_shadow_cloud_outage_keeps_the_local_dictation(route, gateway, monkeypatch):
+    """Cloud is authoritative during shadow — but a failure must not erase words.
 
     The local transcript already exists in this branch, so the dictation is
     preserved and handed to cleanup as local, not dropped.
     """
     monkeypatch.setattr(mac, "model", _FakeModel("local words"))
-    gateway.replies(200, {"transcript": "", "lease": gateway.issue_lease(KEY)})
+    gateway.bank_lease(KEY)
+    gateway.replies(503, {"error": "upstream"})
     resp = route(cleanup=True, allow_cloud=True)
     assert resp.status_code == 200, resp.text
     assert resp.json()["raw"] == "local words"

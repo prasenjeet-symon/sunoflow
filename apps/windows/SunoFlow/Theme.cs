@@ -25,36 +25,137 @@ internal static class Theme
     // MARK: Surfaces
 
     /// <summary>The content sheet.</summary>
-    public static readonly Color Paper = Color.FromArgb(255, 255, 255);
+    public static Color Paper => _p.Current.Paper;
     /// <summary>The navigation column — a half-step warmer so the eye can tell
     /// them apart without needing a border between them.</summary>
-    public static readonly Color Shell = Color.FromArgb(248, 247, 244);   // #F8F7F4
+    public static Color Shell => _p.Current.Shell;
     /// <summary>A barely-there fill for inputs and pressed states.</summary>
-    public static readonly Color Wash = Color.FromArgb(246, 245, 242);    // #F6F5F2
+    public static Color Wash => _p.Current.Wash;
 
     /// <summary>The hairline between rows.</summary>
-    public static readonly Color Rule = Color.FromArgb(236, 234, 230);    // #ECEAE6
+    public static Color Rule => _p.Current.Rule;
     /// <summary>The heavier hairline that closes a section or the page header.</summary>
-    public static readonly Color RuleStrong = Color.FromArgb(226, 223, 218); // #E2DFDA
+    public static Color RuleStrong => _p.Current.RuleStrong;
 
     // MARK: Ink
 
-    public static readonly Color Ink = Color.FromArgb(23, 23, 27);        // #17171B
-    public static readonly Color Body = Color.FromArgb(90, 90, 101);      // #5A5A65
-    public static readonly Color Faint = Color.FromArgb(140, 140, 150);   // #8C8C96
+    public static Color Ink => _p.Current.Ink;
+    public static Color Body => _p.Current.Body;
+    public static Color Faint => _p.Current.Faint;
 
     // MARK: Accent
 
-    public static readonly Color Accent = Color.FromArgb(79, 73, 181);    // #4F49B5
-    public static readonly Color AccentSoft = Color.FromArgb(241, 240, 250); // #F1F0FA
+    public static Color Accent => _p.Current.Accent;
+    public static Color AccentSoft => _p.Current.AccentSoft;
 
     // MARK: Semantic status
 
-    public static readonly Color Success = Color.FromArgb(22, 122, 84);   // #167A54
-    public static readonly Color Warning = Color.FromArgb(156, 100, 16);  // #9C6410
-    public static readonly Color Danger = Color.FromArgb(168, 58, 48);    // #A83A30
+    public static Color Success => _p.Current.Success;
+    public static Color Warning => _p.Current.Warning;
+    public static Color Danger => _p.Current.Danger;
 
     public static Color Status(bool ok) => ok ? Success : Danger;
+
+    // MARK: Palettes
+
+    /// <summary>One complete set of tokens. Two exist — light and dark — and
+    /// <see cref="Apply"/> swaps between them; the tokens above read whichever is
+    /// current, so every control that reads a token at paint time follows the
+    /// switch without being re-created.</summary>
+    private sealed record Palette(
+        Color Paper, Color Shell, Color Wash, Color Rule, Color RuleStrong,
+        Color Ink, Color Body, Color Faint,
+        Color Accent, Color AccentSoft,
+        Color Success, Color Warning, Color Danger);
+
+    private static readonly Palette Light = new(
+        Paper: Color.FromArgb(255, 255, 255),
+        Shell: Color.FromArgb(248, 247, 244),       // #F8F7F4
+        Wash: Color.FromArgb(246, 245, 242),        // #F6F5F2
+        Rule: Color.FromArgb(236, 234, 230),        // #ECEAE6
+        RuleStrong: Color.FromArgb(226, 223, 218),  // #E2DFDA
+        Ink: Color.FromArgb(23, 23, 27),            // #17171B
+        Body: Color.FromArgb(90, 90, 101),          // #5A5A65
+        Faint: Color.FromArgb(140, 140, 150),       // #8C8C96
+        Accent: Color.FromArgb(79, 73, 181),        // #4F49B5
+        AccentSoft: Color.FromArgb(241, 240, 250),  // #F1F0FA
+        Success: Color.FromArgb(22, 122, 84),       // #167A54
+        Warning: Color.FromArgb(156, 100, 16),      // #9C6410
+        Danger: Color.FromArgb(168, 58, 48));       // #A83A30
+
+    // The dark palette, the same hexes the macOS app uses on macOS 10.14+.
+    private static readonly Palette Dark = new(
+        Paper: Color.FromArgb(28, 28, 30),
+        Shell: Color.FromArgb(35, 35, 38),
+        Wash: Color.FromArgb(38, 38, 42),
+        Rule: Color.FromArgb(51, 51, 56),
+        RuleStrong: Color.FromArgb(63, 63, 70),
+        Ink: Color.FromArgb(242, 242, 244),
+        Body: Color.FromArgb(175, 175, 184),
+        Faint: Color.FromArgb(138, 138, 148),
+        Accent: Color.FromArgb(123, 117, 216),
+        AccentSoft: Color.FromArgb(42, 38, 64),
+        Success: Color.FromArgb(66, 165, 124),
+        Warning: Color.FromArgb(217, 164, 85),
+        Danger: Color.FromArgb(224, 107, 92));
+
+    private sealed class PaletteHolder { public Palette Current = Light; }
+    private static readonly PaletteHolder _p = new();
+
+    /// <summary>Raised after <see cref="Apply"/> swaps the palette, so a form can
+    /// repaint chrome that cached a token colour when it was built.</summary>
+    public static event EventHandler? Changed;
+
+    /// <summary>Whether the current palette is the dark one.</summary>
+    public static bool IsDark => ReferenceEquals(_p.Current, Dark);
+
+    /// <summary>Reads the OS light/dark preference. A missing or unreadable key is
+    /// treated as light, matching the Explorer default.</summary>
+    private static bool SystemPrefersDark()
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
+                @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+            if (key?.GetValue("AppsUseLightTheme") is int light) return light == 0;
+        }
+        catch { /* an unreadable registry is not worth crashing over */ }
+        return false;
+    }
+
+    /// <summary>Selects the palette for <paramref name="preference"/> and notifies
+    /// listeners if it changed. <see cref="AppearancePreference.System"/> follows the
+    /// OS setting. Safe to call before any window exists.</summary>
+    public static void Apply(AppearancePreference preference)
+    {
+        var next = preference switch
+        {
+            AppearancePreference.Light => Light,
+            AppearancePreference.Dark => Dark,
+            _ => SystemPrefersDark() ? Dark : Light,
+        };
+        if (ReferenceEquals(next, _p.Current)) return;
+        _p.Current = next;
+        Changed?.Invoke(null, EventArgs.Empty);
+    }
+
+    /// <summary>Tints a window's title bar to match the palette, so a dark app does
+    /// not sit under a light chrome. Attribute 20 is the Windows 11 build; older
+    /// builds used 19 — try 20 first and fall back. Failure is cosmetic only.</summary>
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+
+    public static void ApplyWindowChrome(Form form)
+    {
+        if (!form.IsHandleCreated) return;
+        try
+        {
+            int dark = IsDark ? 1 : 0;
+            if (DwmSetWindowAttribute(form.Handle, 20, ref dark, sizeof(int)) != 0)
+                DwmSetWindowAttribute(form.Handle, 19, ref dark, sizeof(int));
+        }
+        catch { /* no DWM, or an OS without the attribute — leave the default chrome */ }
+    }
 
     // MARK: Metrics
 
@@ -739,10 +840,10 @@ internal sealed class SunoButton : Control
         Color fill, ink;
         if (_kind == ButtonKind.Primary)
         {
-            fill = _hovering ? Theme.Blend(_tint, Color.White, 0.12) : _tint;
+            fill = _hovering ? Theme.Blend(_tint, Theme.Paper, 0.12) : _tint;
             if (_pressed) fill = Theme.Blend(fill, Color.Black, 0.1);
-            ink = Color.White;
-            if (!Enabled) { fill = Theme.Blend(_tint, BackColor, 0.68); ink = Theme.Blend(Color.White, fill, 0.15); }
+            ink = Theme.Paper;
+            if (!Enabled) { fill = Theme.Blend(_tint, BackColor, 0.68); ink = Theme.Blend(Theme.Paper, fill, 0.15); }
         }
         else
         {

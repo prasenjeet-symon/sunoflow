@@ -10,6 +10,7 @@ helper-level test noticed, which is why this drives the route.
 Run with ``pytest sidecars/shared/tests``.
 """
 import io
+import base64
 import struct
 import wave
 
@@ -81,11 +82,14 @@ def _client(adapter, tmp_path):
     return TestClient(app)
 
 
-def _post(client, cleanup_on=True, allow_cloud=False, key=KEY):
+def _post(client, cleanup_on=True, allow_cloud=False, key=KEY, screen_image=None):
+    data = {"allow_cloud": "true" if allow_cloud else "false"}
+    if screen_image is not None:
+        data["screen_image"] = screen_image
     return client.post(
         f"/transcribe?cleanup={'true' if cleanup_on else 'false'}",
         files={"file": ("audio.wav", _wav_bytes(), "audio/wav")},
-        data={"allow_cloud": "true" if allow_cloud else "false"},
+        data=data,
         headers={"X-SunoFlow-Device-Key": f"Bearer {key}"},
     )
 
@@ -179,6 +183,85 @@ def test_shadow_is_authoritative_cloud_then_cuts_over(gateway, tmp_path):
         client.close()
 
 
+# --- a failed cloud call is not a silent one --------------------------------------
+#
+# Only a failure may pause the cloud. The provider answers a clip with no speech
+# in it with an empty transcript, and a new install is pressed without speaking
+# all the time; reading that as an outage stranded the next minute of dictation
+# on a machine whose local model was still downloading.
+
+def test_silence_on_a_fresh_install_leaves_the_cloud_open(gateway, tmp_path):
+    client = _client(FakeAdapter(loaded=False), tmp_path)
+    try:
+        gateway.replies(200, {"transcript": "", "lease": gateway.issue_lease(KEY)})
+        silent = _post(client, allow_cloud=True).json()
+        gateway.replies(200, {"transcript": "real words", "cleaned": "Real words.", "lease": gateway.issue_lease(KEY)})
+        spoken = _post(client, allow_cloud=True).json()
+    finally:
+        client.close()
+    assert silent["raw"] == ""
+    assert spoken == {"raw": "real words", "cleaned": "Real words."}
+
+
+def test_a_cloud_outage_pauses_the_cloud(gateway, tmp_path):
+    # Nothing is downloaded yet, so this dictation is lost either way — but the
+    # next ones must not keep paying for the same failing provider call.
+    client = _client(FakeAdapter(loaded=False, local_text=""), tmp_path)
+    try:
+        gateway.bank_lease(KEY)
+        gateway.replies(503, {"error": "upstream"})
+        _post(client, allow_cloud=True)
+        # Healthy again, but inside the cooldown: this dictation waits for the
+        # local model instead of calling the cloud.
+        gateway.replies(200, {"transcript": "real words", "lease": gateway.issue_lease(KEY)})
+        paused = _post(client, allow_cloud=True).json()
+        called = gateway.last_request()
+    finally:
+        client.close()
+    assert paused == {"raw": "", "cleaned": ""}
+    assert called is None  # the gateway never heard about it
+
+
+def _shadow_client(tmp_path, local_text):
+    # A fresh install whose download finished mid-session: absent at create_app,
+    # then present and loaded, so dictation validates local in the shadow.
+    adapter = FakeAdapter(loaded=False, present=False, local_text=local_text)
+    client = _client(adapter, tmp_path)
+    adapter._loaded = adapter._present = True
+    return client
+
+
+def test_shadow_outage_keeps_the_local_dictation(gateway, tmp_path):
+    client = _shadow_client(tmp_path, "local words")
+    try:
+        gateway.bank_lease(KEY)
+        gateway.replies(503, {"error": "upstream"})
+        body = _post(client, allow_cloud=True).json()
+        sent = gateway.last_request()
+    finally:
+        client.close()
+    assert body["raw"] == "local words"
+    assert sent["stt_source"] == "local"
+
+
+def test_shadow_silence_is_served_as_silence_and_not_scored(gateway, tmp_path):
+    # Local may hear words in a silent clip; the cloud's "" is the answer. A clip
+    # with nothing in it says nothing about the local model, so it is not
+    # scored, and the cloud stays open for the next dictation.
+    client = _shadow_client(tmp_path, "thank you")
+    try:
+        gateway.replies(200, {"transcript": "", "lease": gateway.issue_lease(KEY)})
+        silent = _post(client, allow_cloud=True).json()
+        samples = client.get("/model/status").json()["warm_start"]["samples"]
+        gateway.replies(200, {"transcript": "hello there", "cleaned": "Hello there.", "lease": gateway.issue_lease(KEY)})
+        spoken = _post(client, allow_cloud=True).json()
+    finally:
+        client.close()
+    assert silent["raw"] == ""
+    assert samples == 0
+    assert spoken["raw"] == "hello there"  # still the cloud's, not local's "thank you"
+
+
 def test_cloud_route_still_enforces_entitlement(gateway, tmp_path):
     gateway.replies(402, {"error": "trial_expired", "message": "Your free trial has ended."})
     client = _client(FakeAdapter(loaded=False), tmp_path)
@@ -188,3 +271,26 @@ def test_cloud_route_still_enforces_entitlement(gateway, tmp_path):
         client.close()
     assert resp.status_code == 402
     assert resp.json() == {"error": "not_entitled", "message": "Your free trial has ended."}
+
+
+# --- the screen_image fallback must survive the multipart parser ---------------
+#
+# The screenshot fallback is a base64 JPEG, routinely larger than the 1 MB cap
+# Starlette puts on a single non-file multipart field by default. At that
+# default the whole dictation was rejected with "Part exceeded maximum size of
+# 1024KB." before cleanup ever ran — dropping both the words and the screenshot.
+
+def test_a_large_screen_image_reaches_cleanup(gateway, tmp_path):
+    adapter = FakeAdapter(loaded=True, local_text="hello world")
+    gateway.replies(200, {"cleaned": "CLEANED", "lease": gateway.issue_lease(KEY)})
+    client = _client(adapter, tmp_path)
+    # ~2.8 MB of base64 — comfortably past the 1 MB field default, under the cap.
+    screen_image = base64.b64encode(b"x" * (2 << 20)).decode()
+    try:
+        resp = _post(client, screen_image=screen_image)
+    finally:
+        client.close()
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["cleaned"] == "CLEANED"
+    # It must reach cleanup intact, not be silently dropped by the parser.
+    assert gateway.last_request()["screen_image"] == screen_image

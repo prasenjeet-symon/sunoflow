@@ -155,6 +155,7 @@ enum TranscriptionClient {
         app: ForegroundApp.Snapshot = ForegroundApp.Snapshot(),
         cleanup: Bool = true,
         tone: String = "",
+        screenImage: Data? = nil,
         completion: @escaping (Result<TranscriptionResult, Error>) -> Void
     ) {
         guard var components = URLComponents(url: baseURL.appendingPathComponent("transcribe"), resolvingAgainstBaseURL: false) else {
@@ -198,6 +199,16 @@ enum TranscriptionClient {
         body.append("Content-Disposition: form-data; name=\"screen\"\r\n\r\n".data(using: .utf8)!)
         body.append(screenContext.data(using: .utf8) ?? Data())
         body.append("\r\n".data(using: .utf8)!)
+        // The screenshot fallback, sent only when on-device OCR produced no
+        // words (see ScreenContext). Omitted entirely rather than sent empty:
+        // the sidecar forwards it to the cleanup gateway only when present, and
+        // an absent part is exactly the ordinary dictation request.
+        if let screenImage = screenImage {
+            body.append("--\(boundary)\r\n".data(using: .utf8)!)
+            body.append("Content-Disposition: form-data; name=\"screen_image\"\r\n\r\n".data(using: .utf8)!)
+            body.append(screenImage.base64EncodedString().data(using: .utf8) ?? Data())
+            body.append("\r\n".data(using: .utf8)!)
+        }
         // Where the dictation is going, read from the OS rather than from the
         // screen. `app` and `app_site` are identifiers the gateway maps to a
         // name and a category; `app_detail` is the window title, which is

@@ -70,6 +70,11 @@ type Server struct {
 // default rather than being required.
 const clientHeader = "X-SunoFlow-Client"
 
+// maxCleanupBody caps the /cleanup request body at 4MB (the same ceil as the
+// answer route): ordinarily cleanup is a few KB of text, but a dictation whose
+// screen OCR failed rides a base64 screenshot, so the body has to hold one.
+const maxCleanupBody = 4 << 20
+
 // parseClient splits the client header into an OS and a version, defaulting
 // both to "unknown" so a missing or malformed header shows up in the numbers as
 // an old install rather than as no install.
@@ -147,6 +152,13 @@ type cleanupRequest struct {
 	// rides here purely for analytics (the local-vs-cloud split). Absent from a
 	// sidecar that predates it, which the gateway reports as "unknown".
 	STTSource string `json:"stt_source"`
+	// ScreenImage is a base64 JPEG screenshot of the user's screen, sent as a
+	// FALLBACK on the same request as `screen`: the client's own OCR sets one or
+	// the other, never both. When on-device OCR read the screen, `screen` carries
+	// the words and this is empty; when it could not (no OCR engine, no permission
+	// to read pixels, an unreadable screen) `screen` is empty and this carries the
+	// pixels instead. It is reference-only, exactly like `screen`.
+	ScreenImage string `json:"screen_image"`
 }
 
 // cleanupResponse is the single response shape.
@@ -278,7 +290,7 @@ func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
 // applies the echo-retry guard, and always returns 200 with at least the raw text.
 func (s *Server) handleCleanup(w http.ResponseWriter, r *http.Request) {
 	var req cleanupRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxCleanupBody)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "malformed json"})
 		return
 	}
@@ -300,13 +312,20 @@ func (s *Server) handleCleanup(w http.ResponseWriter, r *http.Request) {
 		Site:   strings.TrimSpace(req.AppSite),
 		Detail: strings.TrimSpace(req.AppDetail),
 	}
+	// The screenshot fallback for when on-device OCR read nothing: the client
+	// sends pixels instead of words. Empty is the normal, words-present case.
+	imageJPEG, err := decodeImage(req.ScreenImage)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad_request"})
+		return
+	}
 	// Which engine produced this raw transcript (analytics only) — the sidecar's
 	// signal, clamped to a known set so a stray value cannot create an unbounded
 	// event dimension. An older sidecar that sends nothing reports "unknown".
 	sttSource := normalizeSTTSource(req.STTSource)
 
 	started := time.Now()
-	cleaned := s.runCleanup(r.Context(), text, context, recent, screen, app, dict, tone)
+	cleaned := s.runCleanup(r.Context(), text, context, recent, screen, app, dict, tone, imageJPEG)
 	writeJSON(w, http.StatusOK, cleanupResponse{Cleaned: cleaned, Lease: leaseFor(r)})
 
 	// One dictation, counted. Lengths and flags only — the transcript, the
@@ -330,6 +349,7 @@ func (s *Server) handleCleanup(w http.ResponseWriter, r *http.Request) {
 			"transcript_chars": len(text),
 			"cleaned_chars":    len(cleaned),
 			"had_screen":       screen != "",
+			"had_screen_image": len(imageJPEG) > 0,
 			"had_context":      context != "",
 			"app_category":     string(appCat),
 			"app":              appName,
@@ -349,25 +369,27 @@ func (s *Server) handleCleanup(w http.ResponseWriter, r *http.Request) {
 // 1. context-aware pass; if non-echo → return.
 // 2. on echo, retry context-free; if length ok → return.
 // 3. otherwise return raw text. Any backend error → raw text.
-func (s *Server) runCleanup(ctx context.Context, text, context string, recent []string, screen string, app cleanup.App, dict []cleanup.Entry, tone cleanup.Tone) string {
-	// First pass: context-aware cleanup (better name/term correction).
-	cleaned, err := s.Backend.Cleanup(ctx, cleanup.BuildPrompt(text, context, recent, screen, app, dict, tone))
+func (s *Server) runCleanup(ctx context.Context, text, context string, recent []string, screen string, app cleanup.App, dict []cleanup.Entry, tone cleanup.Tone, imageJPEG []byte) string {
+	// First pass: context-aware cleanup (better name/term correction). The
+	// screen image, when there is one, rides along — it is the fallback for a
+	// screen the client could not read as words.
+	cleaned, err := s.Backend.Cleanup(ctx, cleanup.BuildPrompt(text, context, recent, screen, app, dict, tone, len(imageJPEG) > 0), imageJPEG)
 	cleaned = strings.TrimSpace(cleaned)
 	if err == nil && cleaned != "" && !cleanup.LooksLikeEcho(cleaned, text, context, recent, screen, app, dict, tone) {
 		return cleaned
 	}
 
 	// The backend echoed reference material (or errored). Retry with NO context,
-	// history, or screen — it can't repeat what it was never given. The
+	// history, screen, or screen image — it can't repeat what it was never given. The
 	// dictionary and the tone stay: both are short, structured, and the thing
 	// the user explicitly asked us to apply, so dropping either would silently
 	// turn the feature off on exactly the dictations that needed a second
 	// attempt — and a retry that quietly reverted to the faithful voice would
 	// read to the user as the tone key having missed the press. The bulky,
 	// noisy sources are the ones that get echoed, and those are gone.
-	if context != "" || len(recent) > 0 || screen != "" {
+	if context != "" || len(recent) > 0 || screen != "" || len(imageJPEG) > 0 {
 		s.Logger.Info("cleanup echoed reference material; retrying context-free")
-		cleaned, err = s.Backend.Cleanup(ctx, cleanup.BuildPrompt(text, "", nil, "", app, dict, tone))
+		cleaned, err = s.Backend.Cleanup(ctx, cleanup.BuildPrompt(text, "", nil, "", app, dict, tone, false), nil)
 		cleaned = strings.TrimSpace(cleaned)
 		if err == nil && cleaned != "" && !cleanup.TooLong(cleaned, text, dict, tone) {
 			return cleaned
@@ -376,6 +398,7 @@ func (s *Server) runCleanup(ctx context.Context, text, context string, recent []
 
 	if err != nil {
 		s.Logger.Warn("backend cleanup failed, falling back to raw text", "err", err.Error())
+		s.reportProviderErr(ctx, err, "cleanup", "cleanup_backend")
 	}
 	return text
 }

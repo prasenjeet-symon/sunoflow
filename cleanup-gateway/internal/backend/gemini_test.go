@@ -40,7 +40,7 @@ func TestGeminiCleanupSendsPromptAndParsesText(t *testing.T) {
 		io.WriteString(w, `{"candidates":[{"content":{"parts":[{"text":"cleaned text"}]},"finishReason":"STOP"}]}`)
 	})
 
-	out, err := be.Cleanup(context.Background(), "the raw prompt")
+	out, err := be.Cleanup(context.Background(), "the raw prompt", nil)
 	if err != nil {
 		t.Fatalf("Cleanup: %v", err)
 	}
@@ -69,7 +69,7 @@ func TestGeminiKeyNeverAppearsInURL(t *testing.T) {
 		rawURL = r.URL.String()
 		io.WriteString(w, `{"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}`)
 	})
-	if _, err := be.Cleanup(context.Background(), "p"); err != nil {
+	if _, err := be.Cleanup(context.Background(), "p", nil); err != nil {
 		t.Fatalf("Cleanup: %v", err)
 	}
 	if strings.Contains(rawURL, "test-key") {
@@ -99,7 +99,7 @@ func TestGeminiThinkingLevel(t *testing.T) {
 				io.WriteString(w, `{"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}`)
 			})
 			be.ThinkingLevel = tc.level
-			if _, err := be.Cleanup(context.Background(), "p"); err != nil {
+			if _, err := be.Cleanup(context.Background(), "p", nil); err != nil {
 				t.Fatalf("Cleanup: %v", err)
 			}
 			gc, _ := raw["generationConfig"].(map[string]any)
@@ -129,7 +129,7 @@ func TestGeminiSkipsThoughtParts(t *testing.T) {
 			{"text":"the real answer"}
 		]}}]}`)
 	})
-	out, err := be.Cleanup(context.Background(), "p")
+	out, err := be.Cleanup(context.Background(), "p", nil)
 	if err != nil {
 		t.Fatalf("Cleanup: %v", err)
 	}
@@ -157,7 +157,7 @@ func TestGeminiErrorPaths(t *testing.T) {
 				w.WriteHeader(tc.status)
 				io.WriteString(w, tc.body)
 			})
-			_, err := be.Cleanup(context.Background(), "p")
+			_, err := be.Cleanup(context.Background(), "p", nil)
 			if err == nil {
 				t.Fatal("expected an error so the caller can fall back to raw text")
 			}
@@ -174,7 +174,7 @@ func TestGeminiErrorDoesNotLeakKey(t *testing.T) {
 		w.WriteHeader(http.StatusUnauthorized)
 		io.WriteString(w, `{"error":{"code":401}}`)
 	})
-	_, err := be.Cleanup(context.Background(), "p")
+	_, err := be.Cleanup(context.Background(), "p", nil)
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -253,7 +253,7 @@ func TestGeminiPlanActionSafetySettings(t *testing.T) {
 
 	// Cleanup: the dictation prompt is the user's own words — no overrides.
 	got = nil
-	if _, err := be.Cleanup(context.Background(), "p"); err != nil {
+	if _, err := be.Cleanup(context.Background(), "p", nil); err != nil {
 		t.Fatalf("Cleanup: %v", err)
 	}
 	if _, present := got["safetySettings"]; present {

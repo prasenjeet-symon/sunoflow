@@ -19,6 +19,7 @@
 package ratelimit
 
 import (
+	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -28,6 +29,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/sunoflow/cleanup-gateway/internal/caller"
+	"github.com/sunoflow/cleanup-gateway/internal/observability"
 	"github.com/sunoflow/cleanup-gateway/internal/store"
 )
 
@@ -40,11 +42,33 @@ type Limiter struct {
 
 	defaultRPM   int
 	defaultDaily int
+	now          func() time.Time // clock; time.Now in production, injected in tests
 }
 
 type bucketEntry struct {
-	limiter *rateLimiter
-	rpm     int
+	limiter  *rateLimiter
+	rpm      int
+	lastUsed time.Time
+}
+
+// bucketIdleTTL is how long a bucket may sit untouched before it is reclaimed.
+// An entry only holds a token bucket's refill state and the rpm it was built
+// with — both cheap to rebuild — so dropping an idle one costs at most one cold
+// start. Without this the map grows with every meter key ever seen and never
+// shrinks: a slow, unbounded leak on a long-lived gateway.
+const bucketIdleTTL = 30 * time.Minute
+
+// sweepIdleBuckets drops entries untouched for longer than bucketIdleTTL.
+// Callers hold the owning limiter's mutex. The entry for the current request is
+// created or touched just after this returns, so it is never swept out from
+// under its own call.
+func sweepIdleBuckets(buckets map[string]*bucketEntry, now time.Time) {
+	cutoff := now.Add(-bucketIdleTTL)
+	for key, entry := range buckets {
+		if entry.lastUsed.Before(cutoff) {
+			delete(buckets, key)
+		}
+	}
 }
 
 // rateLimiter is a thin wrapper over x/time/rate.Limiter so we can mock it.
@@ -67,6 +91,7 @@ func New(s *store.Store, defaultRPM, defaultDaily int, log *slog.Logger) *Limite
 		log:          log,
 		defaultRPM:   defaultRPM,
 		defaultDaily: defaultDaily,
+		now:          time.Now,
 	}
 }
 
@@ -86,8 +111,13 @@ func (l *Limiter) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id, ok := caller.From(r.Context())
 		if !ok || id.MeterKey() == "" {
+			// An invariant violation, not a caller mistake: the route's
+			// middleware chain is missing its authenticating hop. It is the
+			// exact class of bug that once served every request unmetered, so
+			// it goes to Sentry as well as the log.
 			l.log.Error("rate limiter reached with no caller identity — check the middleware chain",
 				"path", r.URL.Path)
+			observability.Capture(r.Context(), errNoCallerIdentity, "ratelimit", "identity_missing")
 			writeJSON(w, http.StatusInternalServerError,
 				`{"error":"internal","message":"Couldn't check your subscription just now. Try again shortly."}`)
 			return
@@ -101,6 +131,7 @@ func (l *Limiter) Middleware(next http.Handler) http.Handler {
 			// store is down. Unlike a missing identity this is a real outage,
 			// it is bounded by the per-minute bucket below, and it is logged.
 			l.log.Warn("daily quota lookup failed; allowing", "err", err)
+			observability.Capture(r.Context(), err, "ratelimit", "usage_lookup")
 			used = 0
 		}
 		if used >= l.defaultDaily {
@@ -124,6 +155,8 @@ func (l *Limiter) Middleware(next http.Handler) http.Handler {
 // allow fetches-or-creates the bucket for meterKey and checks the token bucket.
 func (l *Limiter) allow(meterKey string) bool {
 	l.mu.Lock()
+	now := l.now()
+	sweepIdleBuckets(l.buckets, now)
 	entry, ok := l.buckets[meterKey]
 	if !ok {
 		entry = &bucketEntry{
@@ -132,6 +165,7 @@ func (l *Limiter) allow(meterKey string) bool {
 		}
 		l.buckets[meterKey] = entry
 	}
+	entry.lastUsed = now
 	l.mu.Unlock()
 	return entry.limiter.Allow()
 }
@@ -140,6 +174,12 @@ func writeTooMany(w http.ResponseWriter, retryAfter int) {
 	w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 	writeJSON(w, http.StatusTooManyRequests, `{"error":"rate limit exceeded"}`)
 }
+
+// errNoCallerIdentity is the invariant violation every limiter reports when it
+// is reached without the identity an authenticating middleware must have set.
+// It is not a caller mistake; it means the route's middleware chain is wired
+// wrong — the bug that once let every request through unmetered.
+var errNoCallerIdentity = errors.New("limiter reached with no caller identity")
 
 func writeJSON(w http.ResponseWriter, status int, body string) {
 	w.Header().Set("Content-Type", "application/json")

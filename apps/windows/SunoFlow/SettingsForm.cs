@@ -36,6 +36,8 @@ internal sealed class SettingsForm : Form
     private readonly Panel _host = new();
     private readonly Dictionary<Page, NavButton> _nav = new();
     private readonly EngineStatusStrip _engineStrip = new();
+    private readonly BrandHeader _brand = new();
+    private readonly Panel _sidebarEdge = new();
 
     private Stack _content = new();
     private Page _page = Page.Overview;
@@ -89,6 +91,7 @@ internal sealed class SettingsForm : Form
         _modelTimer.Tick += (s, e) => _ = PollModel();
 
         AccountManager.Shared.Changed += OnAccountChanged;
+        Theme.Changed += OnThemeChanged;
 
         _launchAtLogin = AutoStart.IsEnabled();
         _micDevices = SafeDeviceNames();
@@ -114,7 +117,10 @@ internal sealed class SettingsForm : Form
         _sidebar.Width = Theme.SidebarWidth;
         _sidebar.BackColor = Theme.Shell;
 
-        var brand = new BrandHeader { Location = new Point(0, 20), Width = Theme.SidebarWidth, Height = 34 };
+        var brand = _brand;
+        brand.Location = new Point(0, 20);
+        brand.Width = Theme.SidebarWidth;
+        brand.Height = 34;
         _sidebar.Controls.Add(brand);
 
         int y = brand.Bottom + 20;
@@ -137,8 +143,10 @@ internal sealed class SettingsForm : Form
         _sidebar.Controls.Add(_engineStrip);
 
         // The hairline that separates the navigation column from the sheet.
-        var edge = new Panel { Dock = DockStyle.Right, Width = 1, BackColor = Theme.RuleStrong };
-        _sidebar.Controls.Add(edge);
+        _sidebarEdge.Dock = DockStyle.Right;
+        _sidebarEdge.Width = 1;
+        _sidebarEdge.BackColor = Theme.RuleStrong;
+        _sidebar.Controls.Add(_sidebarEdge);
 
         Controls.Add(_sidebar);
     }
@@ -423,10 +431,37 @@ internal sealed class SettingsForm : Form
         Relayout();
     }
 
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        Theme.ApplyWindowChrome(this);
+    }
+
+    /// <summary>Re-applies the palette after a light/dark switch. Chrome that
+    /// cached a token colour when it was built (the form, the sidebar, the brand
+    /// lockup, the engine strip, the hairline) is repainted here, and the sheet
+    /// is rebuilt so controls that cached a colour inside their constructor are
+    /// recreated against the new palette. Runs after the current message via
+    /// <see cref="OnUi"/>, so it can safely dispose the control that raised it.</summary>
+    private void ApplyTheme()
+    {
+        BackColor = Theme.Paper;
+        _host.BackColor = Theme.Paper;
+        _sidebar.BackColor = Theme.Shell;
+        _brand.BackColor = Theme.Shell;
+        _engineStrip.BackColor = Theme.Shell;
+        _sidebarEdge.BackColor = Theme.RuleStrong;
+        BuildPage();
+        Theme.ApplyWindowChrome(this);
+    }
+
+    private void OnThemeChanged(object? sender, EventArgs e) => OnUi(ApplyTheme);
+
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
         Application.RemoveMessageFilter(_wheel);
         AccountManager.Shared.Changed -= OnAccountChanged;
+        Theme.Changed -= OnThemeChanged;
         _healthTimer.Stop();
         _healthTimer.Dispose();
         _modelTimer.Stop();
@@ -534,11 +569,12 @@ internal sealed class SettingsForm : Form
     /// shortcut another app already owns leaves a perfectly healthy app with no
     /// way to start).
     ///
-    /// Screen context only counts when the user has turned it on — it's an
-    /// opt-in accuracy aid, not a baseline requirement, so an intentionally-off
-    /// feature must not make "All systems ready" unreachable.
+    /// Screen context is always-on when cleanup is enabled (the Windows analogue
+    /// of the macOS always-on screen capture), so it counts whenever an OCR
+    /// language pack is present. Without one the feature is effectively blocked
+    /// and must not keep "All systems ready" out of reach.
     /// </summary>
-    private int SubsystemCount => 6 + (_prefs.ScreenContextEnabled ? 1 : 0);
+    private int SubsystemCount => 6 + (OcrLanguagePackAvailable ? 1 : 0);
 
     /// <summary>The model is only "ready" when it is loaded in memory — present
     /// on disk but unloaded still cannot transcribe. The sidecar only reports it
@@ -600,9 +636,10 @@ internal sealed class SettingsForm : Form
         }
     }
 
-    /// <summary>True only when the feature is enabled AND an OCR language pack
-    /// is installed, i.e. on-screen OCR is actually contributing context.</summary>
-    private bool ScreenContextHealthy => _prefs.ScreenContextEnabled && OcrLanguagePackAvailable;
+    /// <summary>True when an OCR language pack is installed, i.e. on-screen OCR
+    /// is actually contributing context. Screen context is always-on, so this is
+    /// the whole condition.</summary>
+    private bool ScreenContextHealthy => OcrLanguagePackAvailable;
 
     private int HealthyCount =>
         (_sidecarOnline ? 1 : 0) + (MicHealthy ? 1 : 0) + (AccountConnected ? 1 : 0)
@@ -730,17 +767,17 @@ internal sealed class SettingsForm : Form
         _content.Controls.Add(_ovModelErrorRow);
 
         // Screen context — the Windows analogue of the macOS Screen Recording
-        // status row. Only visible when the user has opted in. "Reading" when an
-        // OCR language pack is installed (the green path); "Blocked" with a
-        // button to the Language & region settings when no pack is present —
-        // that is the Windows soft-fail cause (no TCC equivalent here).
+        // status row. Always shown: it is always-on when cleanup is enabled.
+        // "Reading" when an OCR language pack is installed (the green path);
+        // "Blocked" with a button to the Language & region settings when no pack
+        // is present — that is the Windows soft-fail cause (no TCC equivalent).
         _ovScreenStatus = new StatusText("", Theme.Faint);
         _ovScreenButton = new SunoButton("Open settings", ButtonKind.Primary) { Visible = false };
         _ovScreenButton.Click += (s, e) => OpenOcrLanguageSettings();
         _ovScreenRow = new SunoRow("Screen context", "", Glyph.Screen, Theme.Faint,
                                     divider: false,
                                     trailing: new Row(_ovScreenButton, _ovScreenStatus))
-        { Visible = false, ReserveIconColumn = true };
+        { ReserveIconColumn = true };
         _content.Controls.Add(_ovScreenRow);
 
         _content.Controls.Add(new RuleLine(strong: true));
@@ -898,29 +935,25 @@ internal sealed class SettingsForm : Form
         _ovModelRetry!.SetText(loadError != null ? "Try again" : "Retry");
         _ovModelRetry.Enabled = !_downloadStarting && _sidecarOnline;
 
-        // Screen context status row — only shown when the feature is enabled.
-        // The "blocked" condition is "no OCR language pack installed" (the
-        // Windows soft-fail cause; there is no screen-capture permission gate),
-        // surfaced with a button straight to Language & region settings.
-        bool screenOn = _prefs.ScreenContextEnabled;
-        bool screenOk = screenOn && OcrLanguagePackAvailable;
-        _ovScreenRow!.Visible = screenOn;
-        if (screenOn)
-        {
-            _ovScreenRow.SetSubtitle(screenOk
-                ? "On-screen words are read with OCR so names and terminology match what you're looking at."
-                : "Install an OCR language pack so SunoFlow can read the screen for context.");
-            _ovScreenRow.SetIcon(Glyph.Screen, screenOk ? Theme.Success : Theme.Warning);
-            _ovScreenStatus!.Set(screenOk ? "Reading" : "Blocked",
-                                screenOk ? Theme.Success : Theme.Warning);
-            _ovScreenButton!.Visible = !screenOk;
-        }
+        // Screen context status row — always shown (always-on when cleanup is
+        // enabled). The "blocked" condition is "no OCR language pack installed"
+        // (the Windows soft-fail cause; there is no screen-capture permission
+        // gate), surfaced with a button straight to Language & region settings.
+        bool screenOk = OcrLanguagePackAvailable;
+        _ovScreenRow!.Visible = true;
+        _ovScreenRow.SetSubtitle(screenOk
+            ? "On-screen words are read with OCR so names and terminology match what you're looking at."
+            : "Install an OCR language pack so SunoFlow can read the screen for context.");
+        _ovScreenRow.SetIcon(Glyph.Screen, screenOk ? Theme.Success : Theme.Warning);
+        _ovScreenStatus!.Set(screenOk ? "Reading" : "Blocked",
+                            screenOk ? Theme.Success : Theme.Warning);
+        _ovScreenButton!.Visible = !screenOk;
 
         _ovHotkey!.Set(HotkeyDisplay);
         _ovMicValue!.Set(MicDisplayName);
         _ovAutoStop!.Set($"{_prefs.MaxRecordingSeconds} seconds");
-        _ovScreen!.Set(_prefs.ScreenContextEnabled ? "On" : "Off",
-                       _prefs.ScreenContextEnabled ? Theme.Success : Theme.Faint);
+        _ovScreen!.Set(screenOk ? "On" : "Blocked",
+                       screenOk ? Theme.Success : Theme.Warning);
         _ovLogin!.Set(_launchAtLogin ? "Enabled" : "Disabled",
                       _launchAtLogin ? Theme.Success : Theme.Faint);
         _ovCorrections!.Set(_corrections.Length.ToString());
@@ -1089,6 +1122,28 @@ internal sealed class SettingsForm : Form
 
     private void BuildGeneral()
     {
+        // Appearance. First, because it changes how everything below is drawn.
+        _content.Controls.Add(new SectionHeader("Appearance"));
+        var appearanceCombo = MakeCombo(180);
+        foreach (var value in Enum.GetValues<AppearancePreference>())
+            appearanceCombo.Items.Add(value.Label());
+        appearanceCombo.SelectedIndex = (int)_prefs.Appearance;
+        appearanceCombo.SelectedIndexChanged += (s, e) =>
+        {
+            var chosen = (AppearancePreference)appearanceCombo.SelectedIndex;
+            if (chosen == _prefs.Appearance) return;
+            _prefs.Appearance = chosen;
+            _prefs.Save();
+            // Fires Theme.Changed, which repaints chrome and rebuilds this sheet
+            // on the next message — so disposing this combo is safe.
+            Theme.Apply(chosen);
+        };
+        _content.Controls.Add(new SunoRow(
+            "Theme",
+            "SunoFlow follows your system by default; choose a fixed light or dark look to override it.",
+            divider: false, trailing: appearanceCombo));
+        _content.Controls.Add(new RuleLine(strong: true));
+
         // Startup.
         _content.Controls.Add(new SectionHeader("Startup"));
         var startup = new SunoToggle(_launchAtLogin);
@@ -1258,28 +1313,6 @@ internal sealed class SettingsForm : Form
             "Offer the text instead",
             "When a dictation finishes and no text field is focused, SunoFlow shows what you said at the bottom of the screen with a button to copy it — rather than typing into nothing and losing it.",
             divider: false, trailing: offer));
-        _content.Controls.Add(new RuleLine(strong: true));
-
-        // Screen context.
-        _content.Controls.Add(new SectionHeader("Screen context"));
-        var screen = new SunoToggle(_prefs.ScreenContextEnabled);
-        var screenNotice = new SunoNotice(
-            "Needs an OCR language pack: Settings → Time & language → Language & region → your language → Language options → Optional language features.",
-            Glyph.Info, Theme.Faint)
-        { Margin = new Padding(0, 14, 0, 14), Visible = _prefs.ScreenContextEnabled };
-        screen.Toggled += (s, e) =>
-        {
-            _prefs.ScreenContextEnabled = screen.Checked;
-            _prefs.Save();
-            screenNotice.Visible = screen.Checked;
-            Relayout();
-            RefreshOverview();
-        };
-        _content.Controls.Add(new SunoRow(
-            "Read what's on screen",
-            "When dictation stops, SunoFlow reads the words visible on screen so it can match names, terminology and phrasing. Nothing is stored, and only the vocabulary is used. Off by default.",
-            divider: false, trailing: screen));
-        _content.Controls.Add(screenNotice);
         _content.Controls.Add(new RuleLine(strong: true));
 
         RefreshGeneral();

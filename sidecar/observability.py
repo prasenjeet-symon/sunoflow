@@ -2,7 +2,8 @@
 
 PostHog product analytics stays on the gateway. Sentry receives only
 unexpected exceptions and safe component metadata; request bodies, audio,
-transcripts, screenshots, and authorization headers are never attached.
+transcripts, screenshots, the device key, and authorization headers are never
+attached.
 """
 
 import hashlib
@@ -11,9 +12,14 @@ import os
 try:
     import sentry_sdk
     from sentry_sdk.integrations.fastapi import FastApiIntegration
+    from sentry_sdk.scrubber import DEFAULT_DENYLIST, EventScrubber
 except ImportError:  # Optional in local/dev test environments.
     sentry_sdk = None
     FastApiIntegration = None
+
+# The app authenticates to the sidecar with this header, and its value is the
+# device key itself — the credential the sidecar presents to the gateway.
+DEVICE_KEY_HEADER = "x-sunoflow-device-key"
 
 
 def _env(name: str) -> str:
@@ -56,6 +62,18 @@ def init_sentry() -> bool:
         "environment": _env("SENTRY_ENVIRONMENT") or None,
         "release": _env("SENTRY_RELEASE") or None,
         "send_default_pii": False,
+        # send_default_pii=False alone does not keep the user's words or key
+        # out of an event. The SDK would still attach three things:
+        #   - request bodies up to 10KB: a /learn edit, a dictionary entry;
+        #   - every traceback frame's local variables, which in a route
+        #     handler hold the transcript, the screen text and the key;
+        #   - any request header its short built-in denylist does not name,
+        #     which includes the device key the app sends on every request.
+        "max_request_body_size": "never",
+        "include_local_variables": False,
+        "event_scrubber": EventScrubber(
+            denylist=DEFAULT_DENYLIST + [DEVICE_KEY_HEADER], send_default_pii=False
+        ),
         "integrations": [FastApiIntegration()],
     }
     if _enabled("SENTRY_TRACES_ENABLED"):

@@ -116,7 +116,7 @@ The gateway is a single static binary run under systemd. Its layers, in request 
 ### 3.3 Gemini (backend)
 
 - Google's hosted API — nothing to install, pull, or keep warm on the server. The gateway's only external dependency is outbound HTTPS.
-- Model is a server-side config decision, not client-controlled (`GEMINI_MODEL`, default `gemini-3.5-flash-lite`).
+- Model is a server-side config decision, not client-controlled (`GEMINI_MODEL`, default `gemini-3-flash-preview`).
 - `GEMINI_THINKING_LEVEL` is pinned low: cleanup is mechanical, so any chain-of-thought the model emits before answering is pure latency on the dictation path. Reasoning-heavy models measured 6-24s per cleanup against roughly 1s here for the same output.
 - The API key is read from the environment at startup. The gateway refuses to boot without it, rather than silently degrading every cleanup to raw text.
 
@@ -426,7 +426,7 @@ All config is environment-variable driven (12-factor), loaded at startup. No con
 | `GATEWAY_ADDR` | `127.0.0.1:8080` | Listen address (loopback; Nginx proxies to it). |
 | `BACKEND` | `gemini` | Active backend. Only `gemini` is accepted. |
 | `GEMINI_API_KEY` | — | Provider API key. **Required** — startup fails without it. |
-| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Model name (server-controlled). |
+| `GEMINI_MODEL` | `gemini-3-flash-preview` | Model name (server-controlled). |
 | `GEMINI_URL` | `https://generativelanguage.googleapis.com/v1beta` | API base; override for tests. |
 | `GEMINI_TIMEOUT` | `20s` | Per-call timeout. |
 | `GEMINI_THINKING_LEVEL` | `low` | `minimal`/`low`/`medium`/`high`; empty omits the field. |
@@ -550,7 +550,7 @@ server {
 1. **Key issuance UX** — manual admin endpoint (v1 plan) vs. a self-serve signup flow? For v1 launch with a small set of users, manual issuance is fine.
 2. **Streaming** — v1 uses collect-then-respond (simpler, enables fallback). If latency is noticeable on long transcripts, switch `/cleanup` to stream tokens from the backend through the gateway. Decision deferred until measured.
 3. **Cleanup instruction ownership** — v1 keeps it server-side (compile-time constant). If it needs per-user customization later, move to a server config file keyed by `key_id`. Not needed for v1.
-4. **Model choice** — settled on `gemini-3.5-flash-lite` with thinking at its floor, on measured latency (roughly 1s vs 6-24s for reasoning-heavy models). This stays a server-side operational decision; the gateway reads it from `GEMINI_MODEL` and the client is unaware.
+4. **Model choice** — settled on `gemini-3-flash-preview` with thinking at its floor, on a 17-model x 20-case survey of the shipping prompt: it was the only entry matching the hand-written cleanup reference on all 20 cases while staying fast (~1.6s median, against ~83% exact-match for the flash-lite tier it replaced). This stays a server-side operational decision; the gateway reads it from `GEMINI_MODEL` and the client is unaware.
 5. **Multi-region / scaling** — single host + SQLite for v1. Redis + Postgres when a second host is added. Not now.
 
 ---

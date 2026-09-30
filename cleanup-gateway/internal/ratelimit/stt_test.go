@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sunoflow/cleanup-gateway/internal/caller"
 	"github.com/sunoflow/cleanup-gateway/internal/store"
@@ -121,5 +122,26 @@ func TestSTTDisabledWhenTheDailyAllowanceIsZero(t *testing.T) {
 		t.Errorf("served %d with the daily allowance at 0, want 0", served)
 	} else if status != http.StatusTooManyRequests {
 		t.Errorf("refusal status = %d, want 429", status)
+	}
+}
+
+// The STT bucket map is the one most exposed to unbounded growth: every device
+// that warms up contributes a key. It reclaims idle entries the same way the
+// dictation Limiter does — exercised here so the shared sweep stays wired into
+// both.
+func TestSTTIdleBucketsAreReclaimed(t *testing.T) {
+	l, _ := newSTTLimiter(t, 1000, 1000, 0)
+	clock := time.Unix(0, 0)
+	l.now = func() time.Time { return clock }
+
+	l.allow("meter-x")
+	clock = clock.Add(2 * bucketIdleTTL)
+	l.allow("meter-y")
+
+	l.mu.Lock()
+	_, present := l.buckets["meter-x"]
+	l.mu.Unlock()
+	if present {
+		t.Error("meter-x survived past bucketIdleTTL — the STT bucket map leaks")
 	}
 }

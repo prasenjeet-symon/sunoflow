@@ -8,7 +8,7 @@ import (
 
 // TestBuildPrompt_NoExtras matches the sidecar: no screen/context/recent.
 func TestBuildPrompt_NoExtras(t *testing.T) {
-	got := BuildPrompt("hello world", "", nil, "", App{}, nil, ToneFaithful)
+	got := BuildPrompt("hello world", "", nil, "", App{}, nil, ToneFaithful, false)
 	// Must end with the new-transcript block exactly like server.py.
 	wantTail := strings.Join([]string{
 		"[NEW TRANSCRIPT — output ONLY the cleaned version of this]",
@@ -30,7 +30,7 @@ func TestBuildPrompt_NoExtras(t *testing.T) {
 
 // TestBuildPrompt_AllSections matches the sidecar ordering: screen, context, recent, new.
 func TestBuildPrompt_AllSections(t *testing.T) {
-	got := BuildPrompt("the text", "the context", []string{"recent one", "recent two"}, "screen words", App{}, nil, ToneFaithful)
+	got := BuildPrompt("the text", "the context", []string{"recent one", "recent two"}, "screen words", App{}, nil, ToneFaithful, false)
 	parts := strings.Split(got, "\n")
 	// Find section header indices.
 	screenIdx, contextIdx, recentIdx, newIdx := -1, -1, -1, -1
@@ -178,7 +178,7 @@ var dictBoth = []Entry{
 // TestBuildPrompt_DictionarySplitsByKind checks each entry lands under the right
 // heading — the two kinds license different behaviour, so mixing them is a bug.
 func TestBuildPrompt_DictionarySplitsByKind(t *testing.T) {
-	got := BuildPrompt("the text", "", nil, "", App{}, dictBoth, ToneFaithful)
+	got := BuildPrompt("the text", "", nil, "", App{}, dictBoth, ToneFaithful, false)
 	spellIdx := strings.Index(got, spellingsHeader)
 	shortIdx := strings.Index(got, shorthandHeader)
 	spellEntryIdx := strings.Index(got, `"sunno flow" -> "SunoFlow"`)
@@ -199,7 +199,7 @@ func TestBuildPrompt_DictionarySplitsByKind(t *testing.T) {
 // TestBuildPrompt_DictionaryOmitsEmptyHalf keeps the model from being shown a
 // heading with nothing under it, which invites it to invent entries.
 func TestBuildPrompt_DictionaryOmitsEmptyHalf(t *testing.T) {
-	got := BuildPrompt("t", "", nil, "", App{}, []Entry{{From: "sunno flow", To: "SunoFlow", Kind: KindCorrection}}, ToneFaithful)
+	got := BuildPrompt("t", "", nil, "", App{}, []Entry{{From: "sunno flow", To: "SunoFlow", Kind: KindCorrection}}, ToneFaithful, false)
 	if strings.Contains(got, shorthandHeader) {
 		t.Error("shorthand heading rendered with no shorthand entries")
 	}

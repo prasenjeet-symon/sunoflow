@@ -47,6 +47,29 @@ from sidecars.shared.warmstart import (
 # Option A: keep the last few cleaned dictations so the model has continuity.
 RECENT_HISTORY_N = 3
 
+# FastAPI parses multipart forms with Starlette's defaults, which cap any single
+# non-file field at 1 MB (starlette.requests.Request.form's ``max_part_size``).
+# The screen_image fallback — a base64 JPEG of the downscaled screenshot — is
+# routinely larger than that, so at the default the sidecar rejects the whole
+# dictation with "Part exceeded maximum size of 1024KB." and cleanup never runs.
+MAX_FORM_PART_BYTES = 8 << 20
+
+
+def _raise_multipart_field_limit() -> None:
+    """Allow non-file multipart fields up to ``MAX_FORM_PART_BYTES``.
+
+    FastAPI calls ``request.form()`` with no arguments, so Starlette's own
+    ``max_part_size`` kwdefault is what applies. Patch it rather than pass a
+    value we have no seam to pass. The audio upload is a file part and is not
+    governed by this cap.
+    """
+    from starlette.requests import Request
+
+    for fn in (Request.form, Request._get_form):
+        defaults = getattr(fn, "__kwdefaults__", None)
+        if defaults is not None and "max_part_size" in defaults:
+            defaults["max_part_size"] = MAX_FORM_PART_BYTES
+
 
 def _cloud_stt_enabled() -> bool:
     """Master switch for the cloud warm-start path (SUNOFLOW_CLOUD_STT).
@@ -232,6 +255,8 @@ def create_app(adapter: SttAdapter, corrections_path: str) -> FastAPI:
         ).start()
         yield
 
+    _raise_multipart_field_limit()
+
     app = FastAPI(lifespan=lifespan)
 
     @app.get("/health")
@@ -265,6 +290,10 @@ def create_app(adapter: SttAdapter, corrections_path: str) -> FastAPI:
         app_id: str = Form("", alias="app"),
         app_site: str = Form(""),
         app_detail: str = Form(""),
+        # A base64 JPEG screenshot, sent only as a fallback when on-device OCR
+        # produced no words but a capture exists (see ScreenContext). Reference
+        # only: it reaches the cleanup model as screen context, never as text.
+        screen_image: str = Form(""),
         # The user's per-install consent to cloud STT while the local model
         # downloads. Defaults False so a client that never sends it (or a user
         # who declined) never leaves the device — the warm-start path is opt-in.
@@ -282,7 +311,7 @@ def create_app(adapter: SttAdapter, corrections_path: str) -> FastAPI:
         try:
             return await _transcribe_inner(
                 file, cleanup, context, screen, tone, key,
-                app_id, app_site, app_detail, allow_cloud,
+                app_id, app_site, app_detail, allow_cloud, screen_image,
             )
         except NotEntitled as exc:
             # Deliberately NOT a soft failure: an expired or unconnected account
@@ -292,7 +321,7 @@ def create_app(adapter: SttAdapter, corrections_path: str) -> FastAPI:
 
     async def _transcribe_inner(
         file, cleanup, context, screen, tone, key,
-        app_id="", app_site="", app_detail="", allow_cloud=False,
+        app_id="", app_site="", app_detail="", allow_cloud=False, screen_image="",
     ):
         audio_bytes = await file.read()
         fd, tmp_path = tempfile.mkstemp(suffix=".wav")
@@ -349,11 +378,12 @@ def create_app(adapter: SttAdapter, corrections_path: str) -> FastAPI:
                     transcribe_with_gateway, upload_bytes, key, upload_fmt, ""
                 )
                 used_gateway_stt = True
-                if not raw_text:
+                if raw_text is None:
                     # Provider/quota outages must not silently erase dictation.
                     # Prefer a local result when the model is usable, and pause
                     # cloud routing so every subsequent request does not repeat
-                    # the same failed provider call.
+                    # the same failed provider call. An empty transcript is not
+                    # this: it is silence, and the cloud path stays open.
                     warmstart.record_cloud_failure()
                     raw_text = _local_transcribe(tmp_path)
                     if not raw_text:
@@ -374,18 +404,22 @@ def create_app(adapter: SttAdapter, corrections_path: str) -> FastAPI:
                     transcribe_with_gateway, upload_bytes, key, upload_fmt, ""
                 )
                 used_gateway_stt = True
-                if cloud_text:
-                    warmstart.record_shadow(
-                        rtf=rtf, agreement=word_agreement(local_text, cloud_text)
-                    )
-                    raw_text = cloud_text
-                    stt_source = "cloud"
-                else:
-                    # Cloud missed this one: stop spending cloud quota while the
-                    # provider is unhealthy and preserve the local dictation.
+                if cloud_text is None:
+                    # Cloud failed on this one: stop spending cloud quota while
+                    # the provider is unhealthy and preserve the local dictation.
                     warmstart.record_cloud_failure()
                     raw_text = local_text
                     stt_source = "local"
+                else:
+                    # Silence ("") stays authoritative like any other cloud
+                    # answer, but is no evidence about the local model either
+                    # way, so it is not scored.
+                    if cloud_text:
+                        warmstart.record_shadow(
+                            rtf=rtf, agreement=word_agreement(local_text, cloud_text)
+                        )
+                    raw_text = cloud_text
+                    stt_source = "cloud"
         finally:
             os.unlink(tmp_path)
 
@@ -396,6 +430,7 @@ def create_app(adapter: SttAdapter, corrections_path: str) -> FastAPI:
             cleaned_text = await run_in_threadpool(
                 clean_with_gateway, raw_text, context, list(recent_transcripts), screen,
                 key, relevant, tone, app_id, app_site, app_detail, stt_source,
+                screen_image,
             )
         else:
             # Cleanup off still has to prove entitlement, or switching it off

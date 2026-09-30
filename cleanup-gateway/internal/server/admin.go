@@ -28,10 +28,12 @@ func (s *Server) handleAdminCreateKey(w http.ResponseWriter, r *http.Request) {
 
 	id, plaintext, hash, err := auth.IssueKey()
 	if err != nil {
+		s.reportErr(r, err, "admin", "issue_key")
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "key generation failed"})
 		return
 	}
 	if err := s.Store.CreateKey(r.Context(), id, hash, body.Label, s.QuotaRPM, s.QuotaDaily); err != nil {
+		s.reportErr(r, err, "admin", "create_key")
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "key storage failed"})
 		return
 	}
@@ -47,6 +49,7 @@ func (s *Server) handleAdminCreateKey(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAdminListKeys(w http.ResponseWriter, r *http.Request) {
 	keys, err := s.Store.ListKeys(r.Context())
 	if err != nil {
+		s.reportErr(r, err, "admin", "list_keys")
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "list failed"})
 		return
 	}
@@ -61,6 +64,7 @@ func (s *Server) handleAdminRevokeKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.Store.RevokeKey(r.Context(), id); err != nil {
+		s.reportErr(r, err, "admin", "revoke_key")
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "revoke failed"})
 		return
 	}

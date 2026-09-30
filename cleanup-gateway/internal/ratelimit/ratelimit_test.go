@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/sunoflow/cleanup-gateway/internal/caller"
 	"github.com/sunoflow/cleanup-gateway/internal/store"
@@ -141,6 +142,45 @@ func TestALegacyKeyMetersAgainstItself(t *testing.T) {
 	}
 	if b, _ := drive(t, two, 4); b != 2 {
 		t.Errorf("second legacy key served %d, want its own allowance of 2", b)
+	}
+}
+
+// hasBucket reports whether a meter key currently has a bucket, read under the
+// limiter's own mutex so it is race-free.
+func hasBucket(l *Limiter, meterKey string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	_, ok := l.buckets[meterKey]
+	return ok
+}
+
+// A limiter bucket map must not grow with every meter key ever seen. Once an
+// entry has been idle past bucketIdleTTL the next request sweeps it out. The
+// clock is injected so the test does not have to wait 30 minutes.
+func TestIdleBucketsAreReclaimed(t *testing.T) {
+	l := newLimiter(t, 1000, 1000)
+	clock := time.Unix(0, 0)
+	l.now = func() time.Time { return clock }
+
+	if !l.allow("meter-x") {
+		t.Fatal("first request for meter-x should be allowed")
+	}
+	if !hasBucket(l, "meter-x") {
+		t.Fatal("meter-x should have a bucket after its first request")
+	}
+
+	// Still inside the idle window: a request for another key must not evict it.
+	clock = clock.Add(bucketIdleTTL - time.Minute)
+	l.allow("meter-y")
+	if !hasBucket(l, "meter-x") {
+		t.Error("meter-x was evicted while still inside the idle TTL")
+	}
+
+	// Past the idle window: the next request reclaims it.
+	clock = clock.Add(2 * time.Minute)
+	l.allow("meter-z")
+	if hasBucket(l, "meter-x") {
+		t.Error("meter-x survived past bucketIdleTTL — the bucket map leaks")
 	}
 }
 

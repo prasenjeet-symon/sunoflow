@@ -318,6 +318,7 @@ def clean_with_gateway(
     app_site: str = "",
     app_detail: str = "",
     stt_source: str = "",
+    screen_image: str = "",
 ) -> str:
     """Clean a transcript via the hosted cleanup gateway.
 
@@ -377,6 +378,13 @@ def clean_with_gateway(
     # it; the gateway reports a missing value as "unknown".
     if stt_source:
         payload["stt_source"] = stt_source
+    # A base64 JPEG screenshot, sent only as a *fallback* when on-device OCR
+    # produced no words but a capture exists (see the platform ScreenContext).
+    # Reference only: the gateway hands it to the model as screen context, never
+    # as text to transcribe. Omitted when empty so the ordinary request is
+    # unchanged.
+    if screen_image:
+        payload["screen_image"] = screen_image
 
     try:
         resp = _session.post(
@@ -415,7 +423,7 @@ def transcribe_with_gateway(
     key: str = "",
     fmt: str = "wav",
     language: str = "",
-) -> str:
+) -> str | None:
     """Transcribe audio via the hosted cloud STT endpoint (the warm-start path).
 
     Used only while the local model is downloading (or being validated): the
@@ -432,8 +440,13 @@ def transcribe_with_gateway(
 
     The one difference from clean_with_gateway is the soft-fail target: there is
     no raw text to fall back to (this call *is* what produces it), so a
-    lease-covered outage returns "" — an empty transcript the caller treats as a
-    missed dictation (in shadow mode it falls back to the local result instead).
+    lease-covered outage returns None — the caller falls back to the local model
+    and pauses the cloud path.
+
+    "" is not a failure. It is the provider's answer for a clip with no speech in
+    it (a press with nothing said), and pausing the cloud over it would drop the
+    next minute of dictation on a machine whose local model is still
+    downloading.
     """
     key = key or CLEANUP_KEY
     if not key:
@@ -457,22 +470,22 @@ def transcribe_with_gateway(
         )
     except Exception as exc:
         _allow_or_raise(key, str(exc))
-        return ""
+        return None
 
     message = _refusal_message(resp)
     if message:
         raise NotEntitled(message)
     if not resp.ok:
         # Includes 501 (cloud STT not configured on this gateway): indistinguishable
-        # from an outage to the caller, so the lease decides and we return empty.
+        # from an outage to the caller, so the lease decides and we report failure.
         _allow_or_raise(key, f"HTTP {resp.status_code}")
-        return ""
+        return None
 
     try:
         body = resp.json()
     except Exception as exc:
         print(f"STT gateway returned an unreadable body: {exc}")
-        return ""
+        return None
 
     lease.save(body.get("lease") or "", key)
     # Diagnostic: the gateway reports which provider served the call and its own

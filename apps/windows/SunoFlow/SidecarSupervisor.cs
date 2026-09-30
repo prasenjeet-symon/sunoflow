@@ -118,6 +118,18 @@ internal sealed class SidecarSupervisor : IDisposable
                 RedirectStandardError = true,
                 WorkingDirectory = Path.GetDirectoryName(_exePath!)!,
             };
+            // Forward the resolved Sentry configuration so a sidecar report lands
+            // in its own project. The child reads SENTRY_DSN, so it gets the
+            // sidecar DSN (SENTRY_SIDECAR_DSN), not the app's. A key that resolves
+            // to nothing is removed rather than inherited: the tray app's own
+            // process environment is copied into the child by default, and the
+            // app DSN must never reach the sidecar.
+            SetChildEnv(psi, "SENTRY_ENABLED", SentrySupport.EnabledValue);
+            SetChildEnv(psi, "SENTRY_DSN", SentrySupport.SidecarDsn);
+            SetChildEnv(psi, "SENTRY_ENVIRONMENT", SentrySupport.EnvironmentName);
+            SetChildEnv(psi, "SENTRY_RELEASE", SentrySupport.ReleaseName);
+            SetChildEnv(psi, "SENTRY_TRACES_ENABLED", SentrySupport.TracesEnabledValue);
+            SetChildEnv(psi, "SENTRY_TRACES_SAMPLE_RATE", SentrySupport.TracesSampleRateValue);
             var process = Process.Start(psi);
             if (process == null)
             {
@@ -137,6 +149,12 @@ internal sealed class SidecarSupervisor : IDisposable
         {
             AppLog.Log($"Failed to spawn sidecar: {ex.Message}");
         }
+    }
+
+    private static void SetChildEnv(ProcessStartInfo psi, string key, string value)
+    {
+        if (value.Length > 0) psi.Environment[key] = value;
+        else psi.Environment.Remove(key);
     }
 
     private async Task PipeAsync(StreamReader reader, string tag)

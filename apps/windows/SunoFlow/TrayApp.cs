@@ -41,7 +41,7 @@ internal sealed class TrayApp : IDisposable
     /// <summary>Screen OCR for the dictation currently being recorded, started
     /// the moment recording began. See <see cref="StartScreenCapture"/>. Null
     /// when this dictation is not collecting screen context.</summary>
-    private Task<string>? _screenCapture;
+    private Task<ScreenContext.ScreenCapture>? _screenCapture;
 
     /// <summary>The foreground application as it was when recording began. Read
     /// there rather than at stop so it is the app the user was actually dictating
@@ -526,19 +526,24 @@ internal sealed class TrayApp : IDisposable
         // dictation was too short for the capture to land. Null means this
         // dictation is not collecting screen context at all.
         string screenContext = "";
+        byte[]? screenImage = null;
         var capture = _screenCapture;
         _screenCapture = null;
         if (capture is not null)
         {
-            // CaptureAndRecognizeAsync swallows its own failures and returns "",
-            // so this should never throw — but StopAndTranscribe is async void,
-            // where an escaping exception takes the process with it rather than
-            // failing one dictation. Too cheap a guard to leave off.
+            // CaptureAndRecognizeAsync swallows its own failures and yields an
+            // empty result, so this should never throw — but StopAndTranscribe is
+            // async void, where an escaping exception takes the process with it
+            // rather than failing one dictation. Too cheap a guard to leave off.
             try
             {
-                screenContext = await capture;
+                var result = await capture;
+                screenContext = result.Words;
+                screenImage = result.ImageJpeg;
                 if (!string.IsNullOrEmpty(screenContext))
                     AppLog.Log($"Captured {screenContext.Length} chars of screen OCR context");
+                else if (screenImage is not null)
+                    AppLog.Log("Screen OCR found nothing — sending screenshot as fallback context");
             }
             catch (Exception ex)
             {
@@ -549,7 +554,7 @@ internal sealed class TrayApp : IDisposable
         _appContext = ForegroundApp.Snapshot.Empty;
         if (!app.IsEmpty)
             AppLog.Log($"Dictating into {(app.Id.Length == 0 ? "?" : app.Id)}");
-        SendForTranscription(fileURL, context, screenContext, app);
+        SendForTranscription(fileURL, context, screenContext, app, screenImage);
     }
 
     /// <summary>Starts the screen capture + OCR for the dictation just beginning.
@@ -563,15 +568,17 @@ internal sealed class TrayApp : IDisposable
     /// changes across one utterance, which is what makes the earlier snapshot
     /// just as good a reference for the cleanup model.
     ///
-    /// Gated exactly as before: the words go to the cleanup LLM, so there is no
-    /// point capturing them with cleanup switched off. Leaving
-    /// <c>_screenCapture</c> null means this dictation carries cursor context
-    /// only.</summary>
+    /// Gated only on cleanup: the words go to the cleanup LLM, so there is no
+    /// point capturing them with cleanup switched off. Screen context is
+    /// always-on otherwise (the Windows analogue of the macOS always-on screen
+    /// capture) and soft-fails to empty on its own when no OCR pack is present.
+    /// Leaving <c>_screenCapture</c> null means this dictation carries cursor
+    /// context only.</summary>
     private void StartScreenCapture()
     {
         _screenCapture = null;
         var prefs = Preferences.Instance;
-        if (!prefs.CleanupEnabled || !prefs.ScreenContextEnabled) return;
+        if (!prefs.CleanupEnabled) return;
 
         // Off the UI thread: the capture, the downscale and the pixel copy are
         // all synchronous, and running them here would freeze the message pump —
@@ -579,19 +586,21 @@ internal sealed class TrayApp : IDisposable
         //
         // The task is deliberately not awaited here. An abandoned one (the user
         // cancels, or the clip has no audio) needs no observation:
-        // CaptureAndRecognizeAsync catches everything and returns "", so it
-        // cannot fault and leave an unobserved exception behind.
+        // CaptureAndRecognizeAsync catches everything and yields an empty result,
+        // so it cannot fault and leave an unobserved exception behind.
         _screenCapture = Task.Run(ScreenContext.CaptureAndRecognizeAsync);
     }
 
     private void SendForTranscription(
-        string wavPath, string context, string screenContext, ForegroundApp.Snapshot app)
+        string wavPath, string context, string screenContext, ForegroundApp.Snapshot app,
+        byte[]? screenImageJpeg)
     {
         var prefs = Preferences.Instance;
         Task.Run(async () =>
         {
             var outcome = await TranscriptionClient.TranscribeAsync(
-                wavPath, context, screenContext, app, prefs.Tone.Id, prefs.CleanupEnabled);
+                wavPath, context, screenContext, app, prefs.Tone.Id, prefs.CleanupEnabled,
+                screenImageJpeg);
             _ui.Post(_ =>
             {
                 // If the user cancelled while we were transcribing, drop the result.

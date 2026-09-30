@@ -63,6 +63,11 @@ type Config struct {
 	AnswerQuotaDaily      int           // default per-account answer messages/day
 	AnswerHardDaily       int           // gateway-side hard ceiling on messages/day
 
+	// Cleanup screenshot (the screen_image fallback, sent only when the client's
+	// own OCR read nothing off the screen). Its own media-resolution bucket,
+	// exactly like the answer and control screenshots: the same per-image token
+	// lever, independent of the other two because the workload differs.
+	CleanupMediaResolution string
 	// Suno Control (the agent-loop computer-control feature). Like answer, its
 	// own model + deadline + quota: a run is a burst of paid planning calls
 	// (the client runs up to 100 steps, one call each), and each call carries a
@@ -152,7 +157,7 @@ type Config struct {
 	STTTimeout    time.Duration // per-call timeout for a transcription
 	STTQuotaRPM   int           // default per-account transcriptions/minute
 	STTQuotaDaily int           // default per-account transcriptions/day
-	STTHardDaily  int           // gateway-side hard ceiling on transcriptions/day
+	STTHardDaily  int           // gateway-wide transcriptions/day, all accounts together
 
 	// LeaseSecret signs the offline entitlement leases the gateway hands to
 	// entitled devices. The sidecar verifies them with the same value, so the
@@ -170,7 +175,7 @@ func Load() (Config, error) {
 		Backend:     envStr("BACKEND", "gemini"),
 
 		GeminiAPIKey:   envStr("GEMINI_API_KEY", ""),
-		GeminiModel:    envStr("GEMINI_MODEL", "gemini-3.5-flash-lite"),
+		GeminiModel:    envStr("GEMINI_MODEL", "gemini-3-flash-preview"),
 		GeminiURL:      envStr("GEMINI_URL", "https://generativelanguage.googleapis.com/v1beta"),
 		GeminiTimeout:  envDuration("GEMINI_TIMEOUT", 20*time.Second),
 		GeminiThinking: envStr("GEMINI_THINKING_LEVEL", "low"),
@@ -186,12 +191,13 @@ func Load() (Config, error) {
 		QuotaDaily:          envInt("DEFAULT_QUOTA_DAILY", 5000),
 		LeaseSecret:         envStr("LEASE_SECRET", ""),
 
-		ResearchModel:         envStr("RESEARCH_MODEL", "gemini-3.5-flash-lite"),
-		AnswerMediaResolution: envStr("ANSWER_MEDIA_RESOLUTION", "MEDIA_RESOLUTION_MEDIUM"),
-		AnswerTimeout:         envDuration("ANSWER_TIMEOUT", 90*time.Second),
-		AnswerQuotaRPM:        envInt("ANSWER_QUOTA_RPM", 5),
-		AnswerQuotaDaily:      envInt("ANSWER_QUOTA_DAILY", 50),
-		AnswerHardDaily:       envInt("ANSWER_HARD_DAILY", 100),
+		ResearchModel:          envStr("RESEARCH_MODEL", "gemini-3.5-flash-lite"),
+		AnswerMediaResolution:  envStr("ANSWER_MEDIA_RESOLUTION", "MEDIA_RESOLUTION_MEDIUM"),
+		AnswerTimeout:          envDuration("ANSWER_TIMEOUT", 90*time.Second),
+		AnswerQuotaRPM:         envInt("ANSWER_QUOTA_RPM", 5),
+		AnswerQuotaDaily:       envInt("ANSWER_QUOTA_DAILY", 50),
+		AnswerHardDaily:        envInt("ANSWER_HARD_DAILY", 100),
+		CleanupMediaResolution: envStr("CLEANUP_MEDIA_RESOLUTION", "MEDIA_RESOLUTION_MEDIUM"),
 
 		ControlModel:              envStr("CONTROL_MODEL", "gemini-3.5-flash-lite"),
 		ControlMediaResolution:    envStr("CONTROL_MEDIA_RESOLUTION", "MEDIA_RESOLUTION_MEDIUM"),

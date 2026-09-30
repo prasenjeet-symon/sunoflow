@@ -80,6 +80,28 @@ func TestAnswer_TryonMarkerHeldBack(t *testing.T) {
 	}
 }
 
+func TestAnswer_IndentedMarkerSplitAcrossChunksIsStillHeldBack(t *testing.T) {
+	// An ordinary answer is released the moment its first line can no longer
+	// be the marker. That early release must skip leading space exactly as the
+	// marker check does, or a marker the model indents would leak as text.
+	ab := &sseBackend{fakeBackend: &fakeBackend{}, chunks: []backend.AnswerChunk{
+		{Text: " "},
+		{Text: "[["},
+		{Text: "TRYON]] a red scarf\nIt works"},
+		{Text: " with your coat."},
+	}}
+	ts, key := newAnswerServer(t, ab)
+	resp := postAnswer(t, ts, key, answerBody("would a red scarf suit me?", 0, false))
+	defer resp.Body.Close()
+	item, deltas, found := tryonEvents(t, parseSSE(t, resp))
+	if !found || item != "a red scarf" {
+		t.Fatalf("item = %q found=%v", item, found)
+	}
+	if deltas != "It works with your coat." {
+		t.Fatalf("deltas = %q", deltas)
+	}
+}
+
 func TestAnswer_TryonMarkerWholeFirstChunk(t *testing.T) {
 	ab := &sseBackend{fakeBackend: &fakeBackend{}, chunks: []backend.AnswerChunk{
 		{Text: "[[TRYON]] a leather jacket\nNice choice —"},

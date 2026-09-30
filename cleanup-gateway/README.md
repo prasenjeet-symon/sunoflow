@@ -67,7 +67,7 @@ All config is env-driven (12-factor). Edit `.env` and restart with
 ```sh
 ADMIN_TOKEN=<long random secret>      # REQUIRED. Guards /admin/*.
 GEMINI_API_KEY=<AI Studio key>        # REQUIRED. Startup fails without it.
-GEMINI_MODEL=gemini-3.5-flash-lite    # server-controlled; change without a client release
+GEMINI_MODEL=gemini-3-flash-preview   # server-controlled; change without a client release
 GEMINI_THINKING_LEVEL=low             # minimal|low|medium|high
 DEFAULT_QUOTA_RPM=60
 DEFAULT_QUOTA_DAILY=5000

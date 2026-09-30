@@ -10,6 +10,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/sunoflow/cleanup-gateway/internal/caller"
+	"github.com/sunoflow/cleanup-gateway/internal/observability"
 	"github.com/sunoflow/cleanup-gateway/internal/store"
 )
 
@@ -36,6 +37,8 @@ type AnswerLimiter struct {
 	rpm   int // default per-account answer messages/minute
 	daily int // default per-account answer messages/day
 	hard  int // gateway hard ceiling, applies regardless of per-account config
+
+	now func() time.Time // clock; time.Now in production, injected in tests
 }
 
 // NewAnswer creates an AnswerLimiter reading its daily ledger from the store.
@@ -51,6 +54,7 @@ func NewAnswer(s *store.Store, rpm, daily, hard int, log *slog.Logger) *AnswerLi
 		rpm:     rpm,
 		daily:   daily,
 		hard:    hard,
+		now:     time.Now,
 	}
 }
 
@@ -66,6 +70,7 @@ func (l *AnswerLimiter) Middleware(next http.Handler) http.Handler {
 		if !ok || id.MeterKey() == "" {
 			l.log.Error("answer limiter reached with no caller identity — check the middleware chain",
 				"path", r.URL.Path)
+			observability.Capture(r.Context(), errNoCallerIdentity, "ratelimit", "identity_missing")
 			writeJSON(w, http.StatusInternalServerError,
 				`{"error":"internal","message":"Couldn't check your subscription just now. Try again shortly."}`)
 			return
@@ -77,6 +82,7 @@ func (l *AnswerLimiter) Middleware(next http.Handler) http.Handler {
 			// Fail open on DB error, bounded by the per-minute bucket — same
 			// posture as dictation. Logged so the outage is visible.
 			l.log.Warn("answer daily quota lookup failed; allowing", "err", err)
+			observability.Capture(r.Context(), err, "ratelimit", "usage_lookup")
 			used = 0
 		}
 		if l.hard > 0 && used >= l.hard {
@@ -104,6 +110,8 @@ func (l *AnswerLimiter) Middleware(next http.Handler) http.Handler {
 // allow fetches-or-creates the per-minute bucket for meterKey and checks it.
 func (l *AnswerLimiter) allow(meterKey string) bool {
 	l.mu.Lock()
+	now := l.now()
+	sweepIdleBuckets(l.buckets, now)
 	entry, ok := l.buckets[meterKey]
 	if !ok {
 		entry = &bucketEntry{
@@ -112,6 +120,7 @@ func (l *AnswerLimiter) allow(meterKey string) bool {
 		}
 		l.buckets[meterKey] = entry
 	}
+	entry.lastUsed = now
 	l.mu.Unlock()
 	return entry.limiter.Allow()
 }

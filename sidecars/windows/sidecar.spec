@@ -104,6 +104,14 @@ hiddenimports += [
     "idna",
 ]
 
+# Sentry — optional engineering telemetry (sidecars/windows/observability.py).
+# Its integrations and transport are resolved by name at init, so static
+# analysis misses them; without this the frozen build imports the SDK but
+# reports nothing, which looks exactly like telemetry being switched off.
+# ``sentry_sdk`` is absent from a dev venv by design, so both the parent and
+# its integration subpackage are collected defensively.
+hiddenimports += collect_submodules("sentry_sdk")
+
 # --------------------------------------------------------------------------- #
 # Data files + binaries
 # --------------------------------------------------------------------------- #

@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sunoflow/cleanup-gateway/internal/caller"
+	"github.com/sunoflow/cleanup-gateway/internal/observability"
 	"github.com/sunoflow/cleanup-gateway/internal/store"
 )
 
@@ -68,6 +69,7 @@ func Middleware(s *store.Store) func(http.Handler) http.Handler {
 					writeUnauthorized(w)
 					return
 				}
+				observability.Capture(r.Context(), err, "auth", "lookup_key")
 				writeInternalError(w)
 				return
 			}

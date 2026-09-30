@@ -39,11 +39,64 @@
     <Description>On-device voice dictation for Windows. Talk to your computer and it types for you.</Description>
     <!-- No console window when launched from Explorer. -->
     <DisableWinExeOutputCheck>false</DisableWinExeOutputCheck>
+
+    <!-- Sentry keys — the Windows analogue of the macOS Info.plist SENTRY_*
+         entries. Each defaults to unset, so an ordinary dev build starts the
+         SDK nowhere and sends nothing. A release build injects real values on
+         the command line, e.g.
+             dotnet build ... -p:SentryEnabled=true -p:SentryDsn=<app-dsn>
+                              -p:SentrySidecarDsn=<sidecar-dsn> ...
+         At runtime SentrySupport reads the process environment first and only
+         then falls back to the constants generated from these properties. -->
+    <SentryDsn Condition="'$(SentryDsn)' == ''"></SentryDsn>
+    <SentrySidecarDsn Condition="'$(SentrySidecarDsn)' == ''"></SentrySidecarDsn>
+    <SentryEnabled Condition="'$(SentryEnabled)' == ''"></SentryEnabled>
+    <SentryEnvironment Condition="'$(SentryEnvironment)' == ''"></SentryEnvironment>
+    <SentryRelease Condition="'$(SentryRelease)' == ''"></SentryRelease>
+    <SentryTracesEnabled Condition="'$(SentryTracesEnabled)' == ''"></SentryTracesEnabled>
+    <SentryTracesSampleRate Condition="'$(SentryTracesSampleRate)' == ''"></SentryTracesSampleRate>
   </PropertyGroup>
+
+  <!-- Generate the compile-time constants SentrySupport falls back to. The macOS
+       app reads these from Info.plist, patched by release.sh; here the values
+       come from the MSBuild properties above, written into a generated source
+       file. WriteOnlyWhenDifferent keeps incremental builds from recompiling on
+       every run. -->
+  <Target Name="GenerateSentryConfig"
+          BeforeTargets="BeforeCompile;CoreCompile"
+          Inputs="$(MSBuildAllProjects)"
+          Outputs="$(IntermediateOutputPath)SentryConfig.cs">
+    <PropertyGroup>
+      <_SentryConfigPath>$(IntermediateOutputPath)SentryConfig.cs</_SentryConfigPath>
+    </PropertyGroup>
+    <ItemGroup>
+      <_SentryConfigLines Include="// &lt;auto-generated&gt; by GenerateSentryConfig in SunoFlow.csproj — do not edit." />
+      <_SentryConfigLines Include="namespace SunoFlow%3B" />
+      <_SentryConfigLines Include="internal static class SentryConfig" />
+      <_SentryConfigLines Include="{" />
+      <_SentryConfigLines Include="    public const string Dsn = &quot;$(SentryDsn)&quot;%3B" />
+      <_SentryConfigLines Include="    public const string SidecarDsn = &quot;$(SentrySidecarDsn)&quot;%3B" />
+      <_SentryConfigLines Include="    public const string Enabled = &quot;$(SentryEnabled)&quot;%3B" />
+      <_SentryConfigLines Include="    public const string Environment = &quot;$(SentryEnvironment)&quot;%3B" />
+      <_SentryConfigLines Include="    public const string Release = &quot;$(SentryRelease)&quot;%3B" />
+      <_SentryConfigLines Include="    public const string TracesEnabled = &quot;$(SentryTracesEnabled)&quot;%3B" />
+      <_SentryConfigLines Include="    public const string TracesSampleRate = &quot;$(SentryTracesSampleRate)&quot;%3B" />
+      <_SentryConfigLines Include="}" />
+    </ItemGroup>
+    <WriteLinesToFile File="$(_SentryConfigPath)"
+                      Lines="@(_SentryConfigLines)"
+                      Overwrite="true"
+                      WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <Compile Include="$(_SentryConfigPath)" />
+      <FileWrites Include="$(_SentryConfigPath)" />
+    </ItemGroup>
+  </Target>
 
   <ItemGroup>
     <!-- NAudio: mic capture + WAV writing. -->
     <PackageReference Include="NAudio" Version="2.2.1" />
+    <PackageReference Include="Sentry" Version="6.11.1" />
     <!-- DPAPI (ProtectedData) is not in the box on .NET 8; it ships as this
          Microsoft package. Used by AccountManager to encrypt the device key at
          rest under the current Windows user. -->

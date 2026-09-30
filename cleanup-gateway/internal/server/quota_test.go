@@ -30,7 +30,7 @@ import (
 // countingBackend records how many cleanups actually cost us a provider call.
 type countingBackend struct{ calls int }
 
-func (b *countingBackend) Cleanup(context.Context, string) (string, error) {
+func (b *countingBackend) Cleanup(context.Context, string, []byte) (string, error) {
 	b.calls++
 	return "cleaned", nil
 }

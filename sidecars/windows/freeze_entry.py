@@ -75,6 +75,9 @@ def selftest() -> int:
         import fastapi  # noqa: F401
         import requests  # noqa: F401
         import huggingface_hub  # noqa: F401
+        # Optional at runtime (observability.py guards the import), but a bundle
+        # that ships without it reports nothing while looking switched off.
+        import sentry_sdk  # noqa: F401
         print("selftest: OK")
         return 0
     except Exception as exc:

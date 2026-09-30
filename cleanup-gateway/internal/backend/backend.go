@@ -44,7 +44,11 @@ func NewHTTPClient(timeout time.Duration) *http.Client {
 // Backend is the interface every LLM backend implements.
 type Backend interface {
 	// Cleanup sends the full built prompt and returns the model's text response.
-	Cleanup(ctx context.Context, prompt string) (string, error)
+	// imageJPEG is the optional screen-image fallback (the screenshot the client
+	// sends only when on-device OCR produced no words), or nil when there is no
+	// image. It rides before the prompt text, the same image-first order the
+	// answer and control paths use.
+	Cleanup(ctx context.Context, prompt string, imageJPEG []byte) (string, error)
 	// Name returns a human-readable backend identifier for logging/health.
 	Name() string
 	// Healthy reports whether the backend is reachable and ready to serve.

@@ -25,6 +25,14 @@ internal static class Program
         ApplicationConfiguration.Initialize();
         AppLog.Log("=== SunoFlow launched (Windows) ===");
 
+        // Pick the light/dark palette before any window is built, then start
+        // error reporting so a crash anywhere after this point is captured.
+        Theme.Apply(Preferences.Instance.Appearance);
+        SentrySupport.Start();
+        // Attach the identity of a PC that is already connected, before any
+        // window can report; SignOutThisPc/ClearKey drops it again.
+        SentrySupport.SetUser(AccountManager.Shared.DeviceKey);
+
         using var app = new TrayApp();
         // The running instance listens for the "open settings" ping.
         SingleInstance.OpenSettingsRequested += (s, e) => app.OpenSettings();

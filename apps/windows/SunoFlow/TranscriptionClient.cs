@@ -267,8 +267,9 @@ internal static class TranscriptionClient
 
     /// <summary>
     /// POST /transcribe. Uploads the WAV as multipart/form-data with the
-    /// optional <c>context</c> and <c>screen</c> fields, plus the <c>cleanup</c>
-    /// query param.
+    /// optional <c>context</c> and <c>screen</c> fields — plus <c>screen_image</c>
+    /// (base64 JPEG), sent only when on-device OCR produced no words and a
+    /// screenshot exists to fall back on — and the <c>cleanup</c> query param.
     ///
     /// This PC's device key travels with the request so the sidecar can
     /// authenticate to the cleanup gateway, which is where the account's trial
@@ -279,7 +280,8 @@ internal static class TranscriptionClient
     /// </summary>
     public static async Task<TranscribeOutcome> TranscribeAsync(
         string wavPath, string context, string screenContext,
-        ForegroundApp.Snapshot app, string tone, bool cleanup)
+        ForegroundApp.Snapshot app, string tone, bool cleanup,
+        byte[]? screenImageJpeg = null)
     {
         try
         {
@@ -290,6 +292,12 @@ internal static class TranscriptionClient
             form.Add(fileContent, "file", "audio.wav");
             form.Add(new StringContent(context, Encoding.UTF8), "context");
             form.Add(new StringContent(screenContext, Encoding.UTF8), "screen");
+            // The screenshot fallback, sent only when on-device OCR produced no
+            // words (see ScreenContext). Omitted entirely rather than sent empty:
+            // the sidecar forwards it to the cleanup gateway only when present,
+            // and an absent part is exactly the ordinary dictation request.
+            if (screenImageJpeg is { Length: > 0 })
+                form.Add(new StringContent(Convert.ToBase64String(screenImageJpeg), Encoding.UTF8), "screen_image");
             // Where the dictation is going, read from the OS rather than from the
             // screen. "app" and "app_site" are identifiers the gateway maps to a
             // name and a category; "app_detail" is the window title, which is

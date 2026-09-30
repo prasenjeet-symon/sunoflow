@@ -38,6 +38,7 @@ import wave
 
 from sidecars.shared.app import SttAdapter, create_app
 from sidecars.shared.audio import wav_duration_seconds  # noqa: F401  (re-exported)
+from sidecars.windows import observability
 
 # --- onnx-asr (lazy import) ---------------------------------------------------
 # ``onnx_asr`` imports ``onnxruntime`` at module load. We don't import it here so
@@ -627,6 +628,9 @@ def build_app(corrections_path: str | None = None) -> "object":
 
     ``corrections_path`` defaults to ``corrections.json`` next to this file.
     """
+    # Before create_app builds the FastAPI app, so the SDK's exception handler
+    # is installed in time — same ordering as the macOS sidecar.
+    observability.init_sentry()
     if corrections_path is None:
         corrections_path = os.path.join(os.path.dirname(__file__), "corrections.json")
     return create_app(ParakeetOnnxAdapter(), corrections_path)

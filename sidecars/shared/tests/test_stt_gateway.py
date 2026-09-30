@@ -5,7 +5,8 @@ not yet available. It rides the SAME entitlement contract as /cleanup — cloud 
 is a paid feature on the same plan — so a refusal is a hard stop and an outage
 defers to the signed lease. The one difference is the soft-fail target: there is
 no raw text to keep (this call is what makes it), so a lease-covered outage
-returns "" rather than falling back to a transcript that does not exist.
+returns None rather than a transcript that does not exist. "" is reserved for
+what the provider says about a clip with no speech in it.
 
 Run with ``pytest sidecars/shared/tests``. The macOS monolith carries its own
 copy of this client; its parity is pinned in
@@ -35,6 +36,13 @@ def gateway(monkeypatch, tmp_path):
 def test_success_returns_transcript(gateway):
     gateway.replies(200, {"transcript": "hello world", "lease": gateway.issue_lease(KEY)})
     assert cleanup.transcribe_with_gateway(AUDIO, key=KEY) == "hello world"
+
+
+def test_silence_is_an_empty_transcript_not_a_failure(gateway):
+    # The provider heard no speech. That is an answer, and the warm-start path
+    # must be able to tell it from an outage: only an outage pauses the cloud.
+    gateway.replies(200, {"transcript": "", "lease": gateway.issue_lease(KEY)})
+    assert cleanup.transcribe_with_gateway(AUDIO, key=KEY) == ""
 
 
 def test_transcript_is_stripped(gateway):
@@ -87,14 +95,14 @@ def test_refusal_raises_not_entitled(gateway, status, error):
         cleanup.transcribe_with_gateway(AUDIO, key=KEY)
 
 
-# --- outages defer to the lease, then soft-fail to "" -------------------------
+# --- outages defer to the lease, then report a failure (None) -----------------
 
-def test_outage_with_valid_lease_returns_empty(gateway):
+def test_outage_with_valid_lease_reports_failure(gateway):
     # A recent lease covers the gap: no raw text exists to fall back to, so the
-    # transcription is simply missed (empty), not refused.
+    # transcription is reported as failed (None), not refused.
     gateway.bank_lease(KEY)
     gateway.replies(503, {"error": "upstream"})
-    assert cleanup.transcribe_with_gateway(AUDIO, key=KEY) == ""
+    assert cleanup.transcribe_with_gateway(AUDIO, key=KEY) is None
 
 
 def test_outage_without_lease_refuses(gateway):
@@ -109,12 +117,17 @@ def test_not_configured_501_is_treated_as_outage(gateway):
     # outage to the client, so the lease decides.
     gateway.bank_lease(KEY)
     gateway.replies(501, {"error": "unavailable"})
-    assert cleanup.transcribe_with_gateway(AUDIO, key=KEY) == ""
+    assert cleanup.transcribe_with_gateway(AUDIO, key=KEY) is None
 
 
-def test_unreachable_host_with_lease_returns_empty(gateway):
+def test_unreachable_host_with_lease_reports_failure(gateway):
     gateway.bank_lease(KEY)
     gateway.unreachable()
     # unreachable() only repoints cleanup/entitlement; steer STT at the dead port too.
     cleanup.STT_URL = "http://127.0.0.1:1/stt"
-    assert cleanup.transcribe_with_gateway(AUDIO, key=KEY) == ""
+    assert cleanup.transcribe_with_gateway(AUDIO, key=KEY) is None
+
+
+def test_unreadable_body_reports_failure(gateway):
+    gateway.replies(200, b"<html>bad gateway</html>", ctype="text/html")
+    assert cleanup.transcribe_with_gateway(AUDIO, key=KEY) is None

@@ -52,7 +52,7 @@ func TestGeminiPlanActionThinkingLevel(t *testing.T) {
 
 			clean, _ := newTestGemini(t, capture(&cleanLevel))
 			clean.ThinkingLevel = tc.shared
-			if _, err := clean.Cleanup(context.Background(), "p"); err != nil {
+			if _, err := clean.Cleanup(context.Background(), "p", nil); err != nil {
 				t.Fatalf("Cleanup: %v", err)
 			}
 

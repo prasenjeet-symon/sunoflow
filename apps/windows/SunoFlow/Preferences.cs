@@ -4,6 +4,26 @@ using System.Text.Json;
 
 namespace SunoFlow;
 
+/// <summary>How the app picks its light/dark look, mirroring the macOS
+/// <c>AppearancePreference</c>. <see cref="System"/> follows the OS.</summary>
+internal enum AppearancePreference
+{
+    System,
+    Light,
+    Dark,
+}
+
+internal static class AppearancePreferenceExtensions
+{
+    /// <summary>The label shown in the settings picker, matching the macOS wording.</summary>
+    public static string Label(this AppearancePreference value) => value switch
+    {
+        AppearancePreference.Light => "Always light",
+        AppearancePreference.Dark => "Always dark",
+        _ => "Match system",
+    };
+}
+
 /// <summary>
 /// App-wide user settings persisted as JSON in
 /// <c>%LOCALAPPDATA%/SunoFlow/preferences.json</c>. Mirrors the macOS
@@ -35,9 +55,12 @@ internal sealed class Preferences : INotifyPropertyChanged
     public const int ModWin = 0x0008;
 
     public string MicDeviceId { get; set; } = "";
-    public int MaxRecordingSeconds { get; set; } = 60;
+    public int MaxRecordingSeconds { get; set; } = 300;
     public bool CleanupEnabled { get; set; } = true;
-    public bool ScreenContextEnabled { get; set; } = false;
+
+    /// <summary>Light/dark preference. System by default; serialized as a string
+    /// so the JSON stays readable and the enum can grow without breaking loads.</summary>
+    public AppearancePreference Appearance { get; set; } = AppearancePreference.System;
 
     /// <summary>When a dictation finishes and no text field has focus, offer the
     /// transcript instead of pasting it into nothing. On by default — the
@@ -200,5 +223,6 @@ internal sealed class Preferences : INotifyPropertyChanged
         // We write camelCase but the C# props are PascalCase, so the loader must
         // match case-insensitively or saved settings would be silently dropped.
         PropertyNameCaseInsensitive = true,
+        Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() },
     };
 }

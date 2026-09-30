@@ -10,6 +10,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/sunoflow/cleanup-gateway/internal/caller"
+	"github.com/sunoflow/cleanup-gateway/internal/observability"
 	"github.com/sunoflow/cleanup-gateway/internal/store"
 )
 
@@ -32,6 +33,8 @@ type TryonLimiter struct {
 	rpm   int // default per-account try-on images/minute
 	daily int // default per-account try-on images/day
 	hard  int // gateway hard ceiling, applies regardless of per-account config
+
+	now func() time.Time // clock; time.Now in production, injected in tests
 }
 
 // NewTryon creates a TryonLimiter reading its daily ledger from the store.
@@ -47,6 +50,7 @@ func NewTryon(s *store.Store, rpm, daily, hard int, log *slog.Logger) *TryonLimi
 		rpm:     rpm,
 		daily:   daily,
 		hard:    hard,
+		now:     time.Now,
 	}
 }
 
@@ -61,6 +65,7 @@ func (l *TryonLimiter) Middleware(next http.Handler) http.Handler {
 		if !ok || id.MeterKey() == "" {
 			l.log.Error("tryon limiter reached with no caller identity — check the middleware chain",
 				"path", r.URL.Path)
+			observability.Capture(r.Context(), errNoCallerIdentity, "ratelimit", "identity_missing")
 			writeJSON(w, http.StatusInternalServerError,
 				`{"error":"internal","message":"Couldn't check your subscription just now. Try again shortly."}`)
 			return
@@ -73,6 +78,7 @@ func (l *TryonLimiter) Middleware(next http.Handler) http.Handler {
 			// posture as dictation, answer and control. Logged so the outage
 			// is visible.
 			l.log.Warn("tryon daily quota lookup failed; allowing", "err", err)
+			observability.Capture(r.Context(), err, "ratelimit", "usage_lookup")
 			used = 0
 		}
 		if l.hard > 0 && used >= l.hard {
@@ -100,6 +106,8 @@ func (l *TryonLimiter) Middleware(next http.Handler) http.Handler {
 // allow fetches-or-creates the per-minute bucket for meterKey and checks it.
 func (l *TryonLimiter) allow(meterKey string) bool {
 	l.mu.Lock()
+	now := l.now()
+	sweepIdleBuckets(l.buckets, now)
 	entry, ok := l.buckets[meterKey]
 	if !ok {
 		entry = &bucketEntry{
@@ -108,6 +116,7 @@ func (l *TryonLimiter) allow(meterKey string) bool {
 		}
 		l.buckets[meterKey] = entry
 	}
+	entry.lastUsed = now
 	l.mu.Unlock()
 	return entry.limiter.Allow()
 }

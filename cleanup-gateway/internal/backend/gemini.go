@@ -18,13 +18,19 @@ import (
 // GeminiBackend calls Google's Gemini API (generativelanguage.googleapis.com)
 // via generateContent. It is the gateway's only LLM backend.
 //
-// Why a flash-lite class model with thinking pinned to its floor: transcript
-// tidying is mechanical, so any chain-of-thought the model emits before
-// answering is pure latency on the dictation path. Reasoning-heavy models were
-// measured at 6-24s per cleanup against roughly 1s here for the same output.
+// Why a flash-class model with thinking pinned to its floor: transcript tidying
+// is mechanical, so any chain-of-thought the model emits before answering is
+// pure latency on the dictation path. Reasoning-heavy models were measured at
+// 6-24s per cleanup against roughly 1.6s here for the same output.
+//
+// The class is measured, not assumed. A 17-model x 20-case survey of the
+// shipping cleanup prompt found gemini-3-flash-preview at thinkingLevel low
+// the only entry that matched the hand-written reference on every case, at
+// ~1.6s median — ahead on fidelity of the flash-lite tier it replaced
+// (~83% exact-match), a tier whose main advantage was ~0.3s.
 type GeminiBackend struct {
 	APIKey  string        // never logged; injected from env
-	Model   string        // e.g. gemini-3.5-flash-lite
+	Model   string        // e.g. gemini-3-flash-preview
 	BaseURL string        // API root, e.g. https://generativelanguage.googleapis.com/v1beta
 	Timeout time.Duration // per-call timeout
 	// ThinkingLevel caps how much the model reasons before answering:
@@ -53,6 +59,13 @@ type GeminiBackend struct {
 	// AnswerTimeout is the total stream deadline for one answer request.
 	// Zero falls back to Timeout.
 	AnswerTimeout time.Duration
+
+	// --- Cleanup screenshot (screen_image fallback) ---
+	// CleanupMediaResolution is the Gemini 3 media-resolution bucket for the
+	// cleanup screenshot (CLEANUP_MEDIA_RESOLUTION). The image rides only when
+	// the client's on-device OCR produced no words, so it is rare; the bucket
+	// fixes its per-image token cost just as it does for answer/control.
+	CleanupMediaResolution string
 
 	// --- Suno Control (separate seam) ---
 	// ControlModel is the model control requests go to (CONTROL_MODEL). Empty
@@ -201,7 +214,8 @@ type geminiGenConfig struct {
 	// On Gemini 3 the per-image token cost is set by this bucket, NOT by the
 	// pixel dimensions the client uploads, and it defaults to HIGH (1120) when
 	// unset — so this is the only lever that actually trims image tokens.
-	// Omitted (empty) for cleanup, which sends no media.
+	// Omitted (empty) when a call carries no image (cleanup's usual case, and
+	// answer/control calls with no screenshot).
 	MediaResolution string                `json:"mediaResolution,omitempty"`
 	ThinkingConfig  *geminiThinkingConfig `json:"thinkingConfig,omitempty"`
 }
@@ -330,13 +344,31 @@ type geminiStreamResponse struct {
 // systemInstruction + user content, so the bytes on the wire are exactly what
 // cleanup.BuildPrompt produced. Keeping the prompt provider-agnostic is
 // deliberate: a future backend can be swapped in without re-tuning it.
-func (b *GeminiBackend) Cleanup(ctx context.Context, prompt string) (string, error) {
+//
+// imageJPEG, when present, is the screen-image fallback and rides as its own
+// inline part BEFORE the prompt text — the same image-first order the answer
+// and control paths use, which is what Gemini expects for interleaved
+// text-and-image contents.
+func (b *GeminiBackend) Cleanup(ctx context.Context, prompt string, imageJPEG []byte) (string, error) {
+	content := geminiContent{Role: "user"}
+	if len(imageJPEG) > 0 {
+		content.Parts = append(content.Parts, geminiPart{
+			InlineData: &geminiInline{
+				MimeType: "image/jpeg",
+				Data:     base64.StdEncoding.EncodeToString(imageJPEG),
+			},
+		})
+	}
+	content.Parts = append(content.Parts, geminiPart{Text: prompt})
+
 	reqBody := geminiRequest{
-		Contents: []geminiContent{{
-			Role:  "user",
-			Parts: []geminiPart{{Text: prompt}},
-		}},
+		Contents:         []geminiContent{content},
 		GenerationConfig: geminiGenConfig{Temperature: 0.0},
+	}
+	// The media-resolution bucket only matters when the image rides — it caps
+	// the image's token cost (same lever as the answer/control screenshots).
+	if len(imageJPEG) > 0 && b.CleanupMediaResolution != "" {
+		reqBody.GenerationConfig.MediaResolution = b.CleanupMediaResolution
 	}
 	if b.ThinkingLevel != "" {
 		reqBody.GenerationConfig.ThinkingConfig = &geminiThinkingConfig{

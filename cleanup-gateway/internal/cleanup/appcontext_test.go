@@ -125,7 +125,7 @@ func TestBuildPromptPlacesAppAheadOfScreen(t *testing.T) {
 	// APP is the more reliable of the two — it comes from the OS, not from
 	// reading pixels — so the model should meet it first.
 	got := BuildPrompt("the text", "", nil, "screen words",
-		App{ID: "com.apple.terminal", Detail: "zsh"}, nil, ToneFaithful)
+		App{ID: "com.apple.terminal", Detail: "zsh"}, nil, ToneFaithful, false)
 	ai, si := strings.Index(got, appHeader), strings.Index(got, "[SCREEN")
 	if ai < 0 || si < 0 {
 		t.Fatalf("missing a section: app=%d screen=%d", ai, si)

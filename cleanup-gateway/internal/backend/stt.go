@@ -9,7 +9,8 @@ package backend
 //     faster and cheaper per second of audio than a general audio-LLM, which is
 //     what a short-lived warm-start path wants.
 //   - GeminiSTTBackend — reuses the Gemini key/generateContent with the audio as
-//     an inline_data part. No new credential; transcribes through the flash-lite
+//     an inline_data part. No new credential; transcribes through the same
+//     GEMINI_MODEL the cleanup path uses (a flash class by default).
 //     class used for cleanup.
 //
 // Both return a hard error on failure. There is no raw text to fall back to the
@@ -314,7 +315,7 @@ func parseORContent(raw json.RawMessage) string {
 // the cleanup backend stays single-purpose and STT can be swapped out wholesale.
 type GeminiSTTBackend struct {
 	APIKey        string        // never logged; injected from env
-	Model         string        // e.g. gemini-3.5-flash-lite
+	Model         string        // e.g. gemini-3-flash-preview
 	BaseURL       string        // API root, e.g. https://generativelanguage.googleapis.com/v1beta
 	ThinkingLevel string        // "minimal".."high"; empty omits thinkingConfig
 	Timeout       time.Duration // per-call timeout

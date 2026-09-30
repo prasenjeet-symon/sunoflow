@@ -143,6 +143,7 @@ func (s *Server) handleTryon(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.Logger.Warn("tryon failed", "err", err.Error())
+		s.reportProviderErr(r.Context(), err, "tryon", "try_on")
 		code := http.StatusBadGateway
 		body := map[string]string{"error": "unavailable"}
 		if errors.Is(err, context.DeadlineExceeded) {

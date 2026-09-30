@@ -19,6 +19,20 @@ import Vision
 /// *not* return nil), so we preflight with `CGPreflightScreenCaptureAccess`
 /// and soft-fail (return nil) when permission is missing.
 enum ScreenContext {
+    /// What a capture produced: the words on screen when OCR read any, else the
+    /// downscaled screenshot as JPEG bytes so the cleanup model can read the
+    /// screen directly.
+    ///
+    /// Exactly one of the two is ever non-nil. Words win when they exist —
+    /// they are cheap and travel as text — and the image is the fallback for
+    /// when OCR had nothing to give: no OCR language data for what is on
+    /// screen, unusual scripts, or a purely graphical window. The image is
+    /// reference-only: the cleanup prompt tells the model not to describe it.
+    struct ScreenCapture {
+        let words: String?
+        let imageJPEG: Data?
+    }
+
     /// Max edge length (pixels) we downscale the capture to before OCR.
     ///
     /// This was 1600px, chosen to keep a `.fast` pass cheap, and it was the
@@ -62,28 +76,33 @@ enum ScreenContext {
     }
 
     /// Captures the main display, runs fast on-device OCR, and returns the
-    /// recognized words joined by spaces. Best-effort: returns nil on any
-    /// failure (no permission, capture failed, OCR failed, no text found).
-    /// Completion is called on the main queue.
+    /// recognized words joined by spaces. When OCR finds nothing, returns the
+    /// downscaled screenshot instead so it can reach the cleanup model as a
+    /// reference image. Best-effort: an all-empty result on any failure (no
+    /// permission, capture failed, OCR failed, no text found *and* no encodable
+    /// image). Completion is called on the main queue.
     ///
     /// The screenshot and the downscale run on the background queue alongside
     /// the OCR, not on the caller's thread. This is called the instant
     /// dictation starts, when the main thread's next job is putting the
     /// recording overlay on screen, and a full Retina capture is not free.
-    static func captureAndRecognize(completion: @escaping (String?) -> Void) {
+    static func captureAndRecognize(completion: @escaping (ScreenCapture) -> Void) {
         guard hasPermission else {
-            completion(nil)
+            completion(ScreenCapture(words: nil, imageJPEG: nil))
             return
         }
         let displayID = CGMainDisplayID()
         DispatchQueue.global(qos: .userInitiated).async {
             guard let fullImage = CGDisplayCreateImage(displayID) else {
-                DispatchQueue.main.async { completion(nil) }
+                DispatchQueue.main.async { completion(ScreenCapture(words: nil, imageJPEG: nil)) }
                 return
             }
-            let words = recognizeText(in: downscale(fullImage, maxEdge: maxCaptureEdge))
+            let scaled = downscale(fullImage, maxEdge: maxCaptureEdge)
+            let words = recognizeText(in: scaled)
+            // Words first; the image is only the fallback when OCR had nothing.
+            let image = words == nil ? ScreenShot.jpegData(scaled) : nil
             DispatchQueue.main.async {
-                completion(words)
+                completion(ScreenCapture(words: words, imageJPEG: image))
             }
         }
     }

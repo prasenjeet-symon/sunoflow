@@ -42,6 +42,33 @@ MODEL_ID = "mlx-community/parakeet-tdt-0.6b-v3"
 # observe uncaught route exceptions. It is disabled unless explicitly opted in.
 observability.init_sentry()
 
+
+# FastAPI parses multipart forms with Starlette's defaults, which cap any single
+# non-file field at 1 MB (starlette.requests.Request.form's ``max_part_size``).
+# The screen_image fallback — a base64 JPEG of the downscaled screenshot — is
+# routinely larger than that, so at the default the sidecar rejects the whole
+# dictation with "Part exceeded maximum size of 1024KB." and cleanup never runs.
+MAX_FORM_PART_BYTES = 8 << 20
+
+
+def _raise_multipart_field_limit() -> None:
+    """Allow non-file multipart fields up to ``MAX_FORM_PART_BYTES``.
+
+    FastAPI calls ``request.form()`` with no arguments, so Starlette's own
+    ``max_part_size`` kwdefault is what applies. Patch it rather than pass a
+    value we have no seam to pass. The audio upload is a file part and is not
+    governed by this cap.
+    """
+    from starlette.requests import Request
+
+    for fn in (Request.form, Request._get_form):
+        defaults = getattr(fn, "__kwdefaults__", None)
+        if defaults is not None and "max_part_size" in defaults:
+            defaults["max_part_size"] = MAX_FORM_PART_BYTES
+
+
+_raise_multipart_field_limit()
+
 # --- Cleanup gateway (hosted) -------------------------------------------------
 # Cleanup/LLM no longer runs locally. The sidecar POSTs the transcript to a
 # remote cleanup gateway (Go service, see cleanup-gateway/) which owns the
@@ -800,6 +827,8 @@ async def lifespan(app: FastAPI):
     yield
 
 
+_raise_multipart_field_limit()
+
 app = FastAPI(lifespan=lifespan)
 
 
@@ -1021,6 +1050,7 @@ def clean_with_gateway(
     app_site: str = "",
     app_detail: str = "",
     stt_source: str = "",
+    screen_image: str = "",
 ) -> str:
     """Clean a transcript via the hosted cleanup gateway.
 
@@ -1082,6 +1112,12 @@ def clean_with_gateway(
     # it; the gateway reports a missing value as "unknown".
     if stt_source:
         payload["stt_source"] = stt_source
+    # A base64 JPEG screenshot, sent only as a *fallback* when on-device OCR
+    # produced no words but a capture exists (see ScreenContext). Reference
+    # only: the gateway hands it to the model as screen context, never as text
+    # to transcribe. Omitted when empty so the ordinary request is unchanged.
+    if screen_image:
+        payload["screen_image"] = screen_image
 
     try:
         resp = _session.post(
@@ -1120,7 +1156,7 @@ def transcribe_with_gateway(
     key: str = "",
     fmt: str = "wav",
     language: str = "",
-) -> str:
+) -> str | None:
     """Transcribe audio via the hosted cloud STT endpoint (the warm-start path).
 
     Used only while the local model is downloading (or being validated): the
@@ -1134,8 +1170,13 @@ def transcribe_with_gateway(
     no STT provider) defers to the signed lease via _allow_or_raise. The one
     difference from clean_with_gateway is the soft-fail target: there is no raw
     text to fall back to (this call *is* what makes it), so a lease-covered outage
-    returns "" — the caller treats it as a missed dictation (in shadow mode it
-    falls back to the local result instead).
+    returns None — the caller falls back to the local model and pauses the cloud
+    path.
+
+    "" is not a failure. It is the provider's answer for a clip with no speech in
+    it (a press with nothing said), and pausing the cloud over it would drop the
+    next minute of dictation on a machine whose local model is still
+    downloading.
 
     Kept in lockstep with sidecars/shared/cleanup.transcribe_with_gateway; the
     parity is pinned in sidecar/tests/test_stt_parity.py.
@@ -1154,20 +1195,20 @@ def transcribe_with_gateway(
         resp = _session.post(STT_URL, headers=_headers(key), json=payload, timeout=60)
     except Exception as exc:
         _allow_or_raise(key, str(exc))
-        return ""
+        return None
 
     message = _refusal_message(resp)
     if message:
         raise NotEntitled(message)
     if not resp.ok:
         _allow_or_raise(key, f"HTTP {resp.status_code}")
-        return ""
+        return None
 
     try:
         body = resp.json()
     except Exception as exc:
         print(f"STT gateway returned an unreadable body: {exc}")
-        return ""
+        return None
 
     lease.save(body.get("lease") or "", key)
     # Diagnostic: the gateway reports which provider served the call and its own
@@ -1243,6 +1284,10 @@ async def transcribe(
     app_id: str = Form("", alias="app"),
     app_site: str = Form(""),
     app_detail: str = Form(""),
+    # A base64 JPEG screenshot, sent only as a fallback when on-device OCR
+    # produced no words but a capture exists (see ScreenContext). Reference
+    # only: it reaches the cleanup model as screen context, never as text.
+    screen_image: str = Form(""),
     # The user's per-install consent to cloud STT while the local model downloads.
     # Defaults False so a client that never sends it (or a user who declined)
     # never leaves the device — the warm-start path is opt-in.
@@ -1254,7 +1299,7 @@ async def transcribe(
     try:
         return await _transcribe_inner(
             file, cleanup, context, screen, tone, key,
-            app_id, app_site, app_detail, allow_cloud,
+            app_id, app_site, app_detail, allow_cloud, screen_image,
         )
     except NotEntitled as exc:
         # Deliberately NOT a soft failure: an expired account stops working.
@@ -1264,7 +1309,7 @@ async def transcribe(
 
 async def _transcribe_inner(
     file, cleanup, context, screen, tone, key,
-    app_id="", app_site="", app_detail="", allow_cloud=False,
+    app_id="", app_site="", app_detail="", allow_cloud=False, screen_image="",
 ):
     t_start = time.perf_counter()
     timings = {}
@@ -1326,11 +1371,12 @@ async def _transcribe_inner(
             )
             timings["cloud_stt_ms"] = (time.perf_counter() - _t) * 1000
             used_gateway_stt = True
-            if not raw_text:
+            if raw_text is None:
                 # Provider/quota outages must not silently erase dictation.
                 # Prefer a local result when the model is usable, and pause
                 # cloud routing so every subsequent request does not repeat the
-                # same failed provider call.
+                # same failed provider call. An empty transcript is not this:
+                # it is silence, and the cloud path stays open.
                 _warmstart.record_cloud_failure()
                 raw_text = _local_transcribe(tmp_path)
                 if not raw_text:
@@ -1357,18 +1403,22 @@ async def _transcribe_inner(
             )
             timings["cloud_stt_ms"] = (time.perf_counter() - _t) * 1000
             used_gateway_stt = True
-            if cloud_text:
-                _warmstart.record_shadow(
-                    rtf=rtf, agreement=word_agreement(local_text, cloud_text)
-                )
-                raw_text = cloud_text
-                stt_source = "cloud"
-            else:
-                # Cloud missed this one: stop spending cloud quota while the
+            if cloud_text is None:
+                # Cloud failed on this one: stop spending cloud quota while the
                 # provider is unhealthy and preserve the local dictation.
                 _warmstart.record_cloud_failure()
                 raw_text = local_text
                 stt_source = "local"
+            else:
+                # Silence ("") stays authoritative like any other cloud answer,
+                # but is no evidence about the local model either way, so it
+                # is not scored.
+                if cloud_text:
+                    _warmstart.record_shadow(
+                        rtf=rtf, agreement=word_agreement(local_text, cloud_text)
+                    )
+                raw_text = cloud_text
+                stt_source = "cloud"
     finally:
         os.unlink(tmp_path)
 
@@ -1380,6 +1430,7 @@ async def _transcribe_inner(
         cleaned_text = await run_in_threadpool(
             clean_with_gateway, raw_text, context, list(recent_transcripts), screen,
             key, relevant, tone, app_id, app_site, app_detail, stt_source,
+            screen_image,
         )
         timings["cleanup_ms"] = (time.perf_counter() - _t) * 1000
     else:

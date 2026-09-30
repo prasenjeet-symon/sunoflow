@@ -600,17 +600,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // it to land. Best-effort throughout: no capture means we proceed with
         // cursor context only.
         guard let capture = screenContextCapture else {
-            sendForTranscription(fileURL: fileURL, context: context, screenContext: "", app: app)
+            sendForTranscription(
+                fileURL: fileURL, context: context, screenContext: "", app: app, screenImage: nil
+            )
             return
         }
         screenContextCapture = nil
-        capture.collect { [weak self] screenText in
+        capture.collect { [weak self] screenText, screenImage in
             guard let self = self else { return }
             if !screenText.isEmpty {
                 AppLog.log("Captured \(screenText.count) chars of screen OCR context")
+            } else if screenImage != nil {
+                AppLog.log("Screen OCR found nothing — sending screenshot as fallback context")
             }
             self.sendForTranscription(
-                fileURL: fileURL, context: context, screenContext: screenText, app: app
+                fileURL: fileURL, context: context, screenContext: screenText, app: app,
+                screenImage: screenImage
             )
         }
     }
@@ -653,8 +658,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ScreenContext.captureAndRecognize { capture.finish($0) }
     }
 
+    /// `screenImage` is the base64-ready JPEG of the screen when on-device OCR
+    /// produced no words — the fallback that lets the cleanup model read the
+    /// screen directly rather than going without screen context.
     private func sendForTranscription(
-        fileURL: URL, context: String, screenContext: String, app: ForegroundApp.Snapshot
+        fileURL: URL, context: String, screenContext: String, app: ForegroundApp.Snapshot,
+        screenImage: Data?
     ) {
         // Read once, here, rather than anywhere downstream: the tone key can
         // fire while this dictation is in flight, and the voice that applies is
@@ -665,7 +674,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             screenContext: screenContext,
             app: app,
             cleanup: Preferences.shared.cleanupEnabled,
-            tone: Preferences.shared.tone.rawValue
+            tone: Preferences.shared.tone.rawValue,
+            screenImage: screenImage
         ) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self = self else { return }
@@ -851,26 +861,27 @@ extension AppDelegate: NSMenuDelegate {
 /// arrives late is answered on the spot, one that arrives early is answered as
 /// soon as the OCR lands.
 private final class ScreenContextCapture {
-    private var text: String?
+    private var capture: ScreenContext.ScreenCapture?
     private var finished = false
-    private var collector: ((String) -> Void)?
+    private var collector: ((String, Data?) -> Void)?
 
-    /// Called by the OCR when it finishes. Nil (no permission, capture or OCR
-    /// failure, nothing legible on screen) is simply no context.
-    func finish(_ value: String?) {
+    /// Called by the OCR when it finishes. Neither words nor an image (no
+    /// permission, capture or OCR failure) is simply no context.
+    func finish(_ value: ScreenContext.ScreenCapture) {
         guard !finished else { return }
         finished = true
-        text = value
+        capture = value
         guard let collector = collector else { return }
         self.collector = nil
-        collector(value ?? "")
+        collector(value.words ?? "", value.imageJPEG)
     }
 
-    /// Hands over the recognized words, immediately if the OCR has already
-    /// finished, otherwise as soon as it does.
-    func collect(_ completion: @escaping (String) -> Void) {
+    /// Hands over the recognized words — and, when OCR found none, the fallback
+    /// screenshot — immediately if the OCR has already finished, otherwise as
+    /// soon as it does.
+    func collect(_ completion: @escaping (String, Data?) -> Void) {
         if finished {
-            completion(text ?? "")
+            completion(capture?.words ?? "", capture?.imageJPEG)
         } else {
             collector = completion
         }

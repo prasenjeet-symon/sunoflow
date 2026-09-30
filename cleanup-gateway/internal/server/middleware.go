@@ -18,6 +18,19 @@ func (w *wrappedWriter) WriteHeader(status int) {
 	w.ResponseWriter.WriteHeader(status)
 }
 
+// Flush passes a streaming handler's flush through to the connection. Embedding
+// http.ResponseWriter does not carry http.Flusher across, so without this the
+// /answer SSE route found no flusher and every event — the headers included —
+// sat in the server's buffer until the whole answer had been generated.
+func (w *wrappedWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// Unwrap lets http.ResponseController reach the underlying writer.
+func (w *wrappedWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
 // withLogging wraps the handler in request-id generation and structured logging.
 // It logs metadata only (request id, method, path, status, latency) — never
 // transcript contents.

@@ -129,6 +129,7 @@ internal sealed class AccountManager
             ct.ThrowIfCancellationRequested();
 
             StoreKey(key);
+            SentrySupport.SetUser(key);
             SetState(AccountState.Connected);
             AppLog.Log("account: device connected");
         }
@@ -174,6 +175,7 @@ internal sealed class AccountManager
     {
         CancelPairing();
         ClearKey();
+        SentrySupport.SetUser(null);
         EntitlementNotice = null;
         SetState(AccountState.NotConnected);
         AppLog.Log("account: device key removed from this PC");

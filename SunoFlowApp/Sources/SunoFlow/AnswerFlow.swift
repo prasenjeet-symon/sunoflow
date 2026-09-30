@@ -59,7 +59,14 @@ enum ScreenShot {
         // Belt-and-braces against the gateway's per-route body cap: a 1600px
         // JPEG at 0.55 lands far under it, but a pathological desktop (4K of
         // solid noise) must fail here, not at the gateway.
-        return data.count <= 3 << 20 ? data : nil
+        //
+        // 2 MB, not 3: the bytes reach the gateway base64-encoded (~1.33x), and
+        // that field rides inside the JSON body of /cleanup, /answer and
+        // /control — all capped at 4 MB. 3 MB → ~4 MB of base64 alone, which
+        // overflows the body cap and the gateway answers 400 "malformed json"
+        // instead of the clean 413 a caller can act on. 2 MB → ~2.7 MB base64,
+        // comfortably inside.
+        return data.count <= 2 << 20 ? data : nil
     }
 }
 

@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/sunoflow/cleanup-gateway/internal/analytics"
 	"github.com/sunoflow/cleanup-gateway/internal/backend"
@@ -128,6 +129,7 @@ func (s *Server) handleAnswer(w http.ResponseWriter, r *http.Request) {
 	chunks, err := ab.StreamAnswer(r.Context(), promptText, image)
 	if err != nil {
 		s.Logger.Warn("answer stream failed to start", "err", err.Error())
+		s.reportProviderErr(r.Context(), err, "answer", "stream_start")
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "unavailable"})
 		return
 	}
@@ -178,10 +180,11 @@ func (s *Server) handleAnswer(w http.ResponseWriter, r *http.Request) {
 	// composes the try-on image. Uppercase, exact two-bracket form.
 	const tryonMarker = "[[TRYON]]"
 
-	// feedTryon runs the marker hold-back over each text chunk. Until the
-	// first newline arrives, text is buffered: the marker is a whole FIRST
-	// line, so the decision cannot be made earlier. Once decided, text passes
-	// straight through. Returns the text to emit now ("" when buffered).
+	// feedTryon runs the marker hold-back over each text chunk. The marker is
+	// a whole FIRST line, so text is buffered only while the first line could
+	// still be it: an ordinary answer is released at its first words, not
+	// held until its first newline. Once decided, text passes straight
+	// through. Returns the text to emit now ("" when buffered).
 	feedTryon := func(text string) string {
 		switch markState {
 		case 2:
@@ -194,9 +197,19 @@ func (s *Server) handleAnswer(w http.ResponseWriter, r *http.Request) {
 		buf := pending.String()
 		nl := strings.IndexByte(buf, '\n')
 		if nl < 0 {
-			// Still inside the first line. If it cannot possibly become the
-			// marker (too long), decide now; otherwise keep buffering. The
-			// marker plus a short item label is well under maxScan.
+			// Still inside the first line. A line that has begun with
+			// anything but the marker can never become it (the check below
+			// trims the same leading space), so release it now — otherwise
+			// a one-paragraph answer would reach the user all at once.
+			if lead := strings.TrimLeftFunc(buf, unicode.IsSpace); lead != "" &&
+				!strings.HasPrefix(tryonMarker, lead) && !strings.HasPrefix(lead, tryonMarker) {
+				markState = 2
+				return buf
+			}
+			// The line is still spelling out the marker (or has it and is
+			// on the item label). If it runs too long to be a marker line,
+			// decide now; otherwise keep buffering. The marker plus a short
+			// item label is well under maxScan.
 			const maxScan = len("[[TRYON]] ") + 500
 			if len(buf) > maxScan {
 				markState = 2
@@ -277,7 +290,12 @@ func (s *Server) handleAnswer(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(streamErr, context.DeadlineExceeded) {
 			code = "timeout"
 		}
+		// An abort is the client giving up and a timeout is the model being
+		// slow; both are expected outcomes. Anything else died mid-stream and
+		// is ours to look at — it is the one answer failure with no early
+		// return to report from.
 		if !aborted {
+			s.reportProviderErr(r.Context(), streamErr, "answer", "stream")
 			writeEvent("error", marshalJSON(map[string]string{"error": code, "message": "The answer couldn't be generated. Try again."}))
 		}
 	} else if blockReason != "" {

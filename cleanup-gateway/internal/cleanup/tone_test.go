@@ -80,7 +80,7 @@ func TestToneTable_Complete(t *testing.T) {
 // TestBuildPrompt_FaithfulUnchanged is the promise made to every existing user:
 // the default sends exactly the prompt that shipped before tones existed.
 func TestBuildPrompt_FaithfulUnchanged(t *testing.T) {
-	got := BuildPrompt("hello world", "", nil, "", App{}, nil, ToneFaithful)
+	got := BuildPrompt("hello world", "", nil, "", App{}, nil, ToneFaithful, false)
 	if strings.Contains(got, "[TONE") || strings.Contains(got, "THE REQUESTED VOICE") {
 		t.Error("faithful prompt must carry no tone section")
 	}
@@ -89,7 +89,7 @@ func TestBuildPrompt_FaithfulUnchanged(t *testing.T) {
 	}
 	// An ID we do not serve must produce the identical prompt, not merely a
 	// similar one — that is what makes an unknown tone harmless.
-	if unknown := BuildPrompt("hello world", "", nil, "", App{}, nil, NormalizeTone("poetic")); unknown != got {
+	if unknown := BuildPrompt("hello world", "", nil, "", App{}, nil, NormalizeTone("poetic"), false); unknown != got {
 		t.Error("an unrecognised tone must build the faithful prompt byte-for-byte")
 	}
 }
@@ -100,7 +100,7 @@ func TestBuildPrompt_FaithfulUnchanged(t *testing.T) {
 func TestBuildPrompt_ToneSectionPlacement(t *testing.T) {
 	dict := []Entry{{From: "sunno flow", To: "SunoFlow", Kind: KindCorrection}}
 	for _, tone := range allTones {
-		got := BuildPrompt("the text", "the context", []string{"recent one"}, "screen words", App{}, dict, tone)
+		got := BuildPrompt("the text", "the context", []string{"recent one"}, "screen words", App{}, dict, tone, false)
 		toneIdx := strings.Index(got, toneHeader)
 		if toneIdx < 0 {
 			t.Errorf("%s: no tone section rendered", tone)
@@ -125,7 +125,7 @@ func TestBuildPrompt_ToneSectionPlacement(t *testing.T) {
 // model a licence to write for the user rather than for the transcript.
 func TestBuildPrompt_ToneCarriesGuardrails(t *testing.T) {
 	for _, tone := range allTones {
-		got := BuildPrompt("the text", "", nil, "", App{}, nil, tone)
+		got := BuildPrompt("the text", "", nil, "", App{}, nil, tone, false)
 		if !strings.Contains(got, toneCommonRules) {
 			t.Errorf("%s: tone section is missing the shared rewriting limits", tone)
 		}

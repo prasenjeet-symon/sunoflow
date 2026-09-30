@@ -127,6 +127,7 @@ func (s *Server) handleSTT(w http.ResponseWriter, r *http.Request) {
 	sttMs := time.Since(providerStart).Milliseconds()
 	if err != nil {
 		s.Logger.Warn("stt transcription failed", "err", err.Error())
+		s.reportProviderErr(r.Context(), err, "stt", "transcribe")
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "unavailable"})
 		s.captureSTT(r, started, len(audio), 0, "error")
 		return

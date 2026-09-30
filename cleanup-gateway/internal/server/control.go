@@ -215,6 +215,7 @@ func (s *Server) handleControl(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.Logger.Warn("control plan failed", "err", err.Error())
+		s.reportProviderErr(r.Context(), err, "control", "plan_action")
 		code := http.StatusBadGateway
 		body := map[string]string{"error": "unavailable"}
 		if errors.Is(err, context.DeadlineExceeded) {
@@ -229,6 +230,7 @@ func (s *Server) handleControl(w http.ResponseWriter, r *http.Request) {
 		// The planner spoke, but not in our vocabulary. This is a backend
 		// failure for the loop's purposes: 502, no action, the client stops.
 		s.Logger.Warn("control plan unparseable", "err", err.Error())
+		s.reportProviderErr(r.Context(), err, "control", "parse_action")
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "unavailable"})
 		return
 	}

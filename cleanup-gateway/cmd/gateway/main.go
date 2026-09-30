@@ -69,6 +69,10 @@ func main() {
 			AnswerMediaResolution: cfg.AnswerMediaResolution,
 			AnswerTimeout:         cfg.AnswerTimeout,
 
+			// Cleanup screenshot fallback: its own media-resolution bucket (the
+			// image only rides when the client's on-device OCR read nothing).
+			CleanupMediaResolution: cfg.CleanupMediaResolution,
+
 			// Suno Control: separate model + deadline, same seam pattern.
 			ControlModel:              cfg.ControlModel,
 			ControlMediaResolution:    cfg.ControlMediaResolution,

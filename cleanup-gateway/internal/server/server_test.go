@@ -25,7 +25,7 @@ type fakeBackend struct {
 	calls  []string
 }
 
-func (f *fakeBackend) Cleanup(_ context.Context, prompt string) (string, error) {
+func (f *fakeBackend) Cleanup(_ context.Context, prompt string, _ []byte) (string, error) {
 	f.calls = append(f.calls, prompt)
 	if f.err != nil {
 		return "", f.err
@@ -274,7 +274,7 @@ type seqBackend struct {
 	idx       int
 }
 
-func (s *seqBackend) Cleanup(_ context.Context, prompt string) (string, error) {
+func (s *seqBackend) Cleanup(_ context.Context, prompt string, _ []byte) (string, error) {
 	s.calls = append(s.calls, prompt)
 	if s.idx >= len(s.responses) {
 		return "", errors.New("no more responses")
@@ -288,7 +288,7 @@ func (s *seqBackend) Healthy(_ context.Context) bool { return true }
 
 // newTestServerWithBackend is like newTestServer but lets the caller supply the backend.
 func newTestServerWithBackend(t *testing.T, be interface {
-	Cleanup(context.Context, string) (string, error)
+	Cleanup(context.Context, string, []byte) (string, error)
 	Name() string
 	Healthy(context.Context) bool
 }) (*httptest.Server, string) {

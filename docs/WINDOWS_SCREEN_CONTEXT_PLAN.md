@@ -295,6 +295,14 @@ Two updates:
 
 No protocol, sidecar, or gateway change is needed. This is a client-only feature.
 
+> **Superseded 2026-09-30 — the `screen_image` fallback.** The case this plan
+> could not cover — no OCR language pack installed, so `screen` is always `""`
+> and Windows gets no screen context at all — is now handled by a base64 JPEG
+> screenshot sent as a `screen_image` field **only** when OCR read nothing. That
+> is a protocol change: the sidecar and gateway both learned `screen_image`, and
+> `ScreenContext.cs` / `TrayApp.cs` / `TranscriptionClient.cs` all changed. See
+> the updated §7, §9 and §10 below.
+
 ---
 
 ## 6. The TargetFramework decision in detail
@@ -325,17 +333,18 @@ No `System.Drawing.Common` NuGet is needed — it's in-box for Windows TFMs
 |---|---|
 | `screenContextEnabled == false` | Skip capture entirely; send `screen: ""`. (Same as macOS.) |
 | `cleanupEnabled == false` | Skip capture (no point — cleanup is off, screen words go nowhere). (Same as macOS gate.) |
-| No OCR language pack installed | `OcrEngine` is null → return `""` → send `screen: ""`. Dictation proceeds normally; log a warning. (Windows analogue of macOS "permission missing".) |
-| Capture throws (e.g. headless / locked screen) | try/catch → log → `""`. |
-| OCR throws | try/catch → log → `""`. |
-| No text recognized | `""`. |
+| No OCR language pack installed | `OcrEngine` is null → no words → send `screen: ""` **and** the downscaled screenshot as `screen_image`, so cleanup still gets a screen reference. Dictation proceeds normally; log a note. **(Changed 2026-09-30: previously dropped screen context entirely here.)** |
+| Capture throws (e.g. headless / locked screen) | try/catch → log → empty `ScreenCapture` (no words, no image). |
+| OCR throws | try/catch → log → empty `ScreenCapture`. |
+| No text recognized | words empty, so the screenshot is sent as `screen_image`. |
 | Multi-monitor | `Screen.PrimaryScreen` only — matches macOS `CGMainDisplayID()`. If we ever want all monitors, swap to `SystemInformation.VirtualScreen`; not for v1. |
 | HiDPI / DPI scaling | `Screen.PrimaryScreen.Bounds` is logical, but `CopyFromScreen` captures the physical pixels of the whole primary display. Downscale handles it. |
 | OCR language differs from user's text | `TryCreateFromUserProfileLanguages` picks the user's profile language; falls back to the first available pack. English is the common case. |
 
-**Every failure path returns `""` and dictation continues** — screen context
-is purely a best-effort enrichment. This is the hard contract: a broken OCR
-must never break dictation.
+**Every failure path yields an empty `ScreenCapture` and dictation continues** —
+words win when OCR reads any, otherwise the screenshot is the fallback, and an
+all-empty result means no context. This is the hard contract: a broken OCR must
+never break dictation.
 
 ---
 
@@ -381,13 +390,19 @@ validation sequence, to run on a Windows box:
 
 - **No multi-monitor capture** (primary only — matches macOS v1).
 - **No new preference** (`ScreenContextEnabled` already exists).
-- **No sidecar / gateway / protocol change** (the `screen` field already exists
-  end-to-end).
+- ~~**No sidecar / gateway / protocol change** (the `screen` field already exists
+  end-to-end).~~ **Superseded 2026-09-30:** the `screen_image` screenshot
+  fallback is a protocol change — the sidecar `/transcribe` gained
+  `screen_image: str = Form("")`, the gateway's cleanup body accepts
+  `screen_image`, and both clients send it when OCR reads nothing. See §5f.
 - **No permission UI** (Windows has no Screen Recording consent for desktop
   capture).
 - **No GPU acceleration of OCR** (WinRT OCR is CPU-side; deliberately avoids
   competing with the DirectML STT session for GPU).
-- **No macOS changes** — the macOS `ScreenContext.swift` is untouched.
+- ~~**No macOS changes** — the macOS `ScreenContext.swift` is untouched.~~
+  **Superseded 2026-09-30:** macOS gained the same fallback
+  (`ScreenContext.ScreenCapture`, `AppDelegate`/`TranscriptionClient` threading),
+  so the two platforms stay at parity.
 
 ---
 
@@ -403,3 +418,22 @@ validation sequence, to run on a Windows box:
 
 **Total: ~1 new file + 4 small edits.** No protocol change, no sidecar change,
 no new dependency, no new preference.
+
+### 10a. Follow-up (2026-09-30) — the `screen_image` fallback
+
+The Windows analogue of the macOS soft-fail when no OCR pack is installed (the
+one this plan left returning `""` → `screen: ""`). `CaptureAndRecognizeAsync`
+now returns a `ScreenCapture` (words, or the downscaled screenshot as JPEG when
+words are empty); the image rides `screen_image`, base64, and is forwarded by
+the sidecar to the cleanup gateway, which reads it as reference-only screen
+context. Same change landed on macOS, so the two stay at parity.
+
+| File | Change |
+|---|---|
+| `apps/windows/SunoFlow/ScreenContext.cs` | `Task<string>` → `Task<ScreenCapture>`; JPEG-encode the downscaled bitmap when OCR reads nothing; new `EncodeJpeg` helper |
+| `apps/windows/SunoFlow/TrayApp.cs` | `_screenCapture` → `Task<ScreenContext.ScreenCapture>`; `StopAndTranscribe` threads the image; `SendForTranscription` takes `byte[]? screenImageJpeg` |
+| `apps/windows/SunoFlow/TranscriptionClient.cs` | `TranscribeAsync` takes `byte[]? screenImageJpeg`; adds the `screen_image` part when present |
+| `sidecar/server.py`, `sidecars/shared/{app,cleanup}.py` | `/transcribe` accepts `screen_image`; forwards it to cleanup |
+| `cleanup-gateway/internal/...`, `deploy/nginx.conf` | cleanup body accepts `screen_image`; `/cleanup` body cap lifted to 8m |
+| `/etc/nginx/sites-available/sunoflow-gateway` (VPS) | **Deployed 2026-09-30:** a `location = /cleanup { client_max_body_size 8m; }` block added — the bare-metal host had none, so `/cleanup` inherited the 1MB server default and a >1MB screenshot body would have 413'd. `nginx -t` clean, reloaded, verified 2MB→401 / 9MB→413; backup `/root/sunoflow-gateway.bak-pre-8m`. |
+| `docs/CONTRACT.md` | `screen_image` row added to `POST /transcribe` |

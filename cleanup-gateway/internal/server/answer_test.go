@@ -16,6 +16,7 @@ import (
 	"github.com/sunoflow/cleanup-gateway/internal/analytics"
 	"github.com/sunoflow/cleanup-gateway/internal/auth"
 	"github.com/sunoflow/cleanup-gateway/internal/backend"
+	"github.com/sunoflow/cleanup-gateway/internal/observability"
 	"github.com/sunoflow/cleanup-gateway/internal/ratelimit"
 	"github.com/sunoflow/cleanup-gateway/internal/store"
 )
@@ -44,6 +45,16 @@ func (s *sseBackend) StreamAnswer(_ context.Context, _ string, _ []byte) (<-chan
 // AnswerBackend (sseBackend does, via its embedded fakeBackend).
 func newAnswerServer(t *testing.T, ab backend.Backend) (*httptest.Server, string) {
 	t.Helper()
+	h, key := newAnswerMux(t, ab)
+	ts := httptest.NewServer(h)
+	t.Cleanup(ts.Close)
+	return ts, key
+}
+
+// newAnswerMux is newAnswerServer's handler before it is served, for tests that
+// wrap it the way cmd/gateway/main.go does.
+func newAnswerMux(t *testing.T, ab backend.Backend) (http.Handler, string) {
+	t.Helper()
 	st, err := store.New(":memory:")
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -68,9 +79,95 @@ func newAnswerServer(t *testing.T, ab backend.Backend) (*httptest.Server, string
 	}
 	limiter := ratelimit.New(st, 1000, 100000, nil)
 	answerLimiter := ratelimit.NewAnswer(st, 5, 50, 100, nil)
-	ts := httptest.NewServer(NewMux(srv, limiter, answerLimiter, nil, nil, nil, "admin-secret", nil))
-	t.Cleanup(ts.Close)
-	return ts, plaintext
+	return NewMux(srv, limiter, answerLimiter, nil, nil, nil, "admin-secret", nil), plaintext
+}
+
+// gatedSSEBackend writes its first words at once and the rest only after
+// release closes: a model still in the middle of its answer.
+type gatedSSEBackend struct {
+	*fakeBackend
+	release <-chan struct{}
+}
+
+func (g *gatedSSEBackend) StreamAnswer(ctx context.Context, _ string, _ []byte) (<-chan backend.AnswerChunk, error) {
+	out := make(chan backend.AnswerChunk)
+	go func() {
+		defer close(out)
+		send := func(c backend.AnswerChunk) bool {
+			select {
+			case out <- c:
+				return true
+			case <-ctx.Done():
+				return false
+			}
+		}
+		if !send(backend.AnswerChunk{Text: "first words"}) {
+			return
+		}
+		select {
+		case <-g.release:
+		case <-ctx.Done():
+			return
+		}
+		send(backend.AnswerChunk{Text: " and the rest"})
+	}()
+	return out, nil
+}
+
+// An answer must reach the user while the model is still writing it — that is
+// what streaming is for. Two things once stopped it: a writer wrapper in the
+// handler chain hid http.Flusher, so every event, the headers included, waited
+// in the server's buffer until the answer was complete; and the try-on
+// hold-back kept an ordinary answer's whole first line until its line break.
+// This is the test that would have caught both. The first words deliberately
+// carry no newline, and it runs through both chains cmd/gateway/main.go can
+// build.
+func TestAnswer_EventsReachTheClientWhileTheModelIsStillWriting(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		sentry bool
+	}{
+		{"handler chain", false},
+		// With a DSN configured, main.go wraps the mux in Sentry's middleware,
+		// whose own response-writer wrapper must not buffer either.
+		{"behind the Sentry middleware", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.sentry {
+				withMockSentry(t)
+			}
+			release := make(chan struct{})
+			var once sync.Once
+			finish := func() { once.Do(func() { close(release) }) }
+
+			h, key := newAnswerMux(t, &gatedSSEBackend{fakeBackend: &fakeBackend{}, release: release})
+			if tc.sentry {
+				h = observability.Middleware(h)
+			}
+			ts := httptest.NewServer(h)
+			defer ts.Close()
+			defer finish()
+			// Buffered events cannot arrive until the model finishes, so a
+			// regression must end in a failure rather than hang the suite.
+			defer time.AfterFunc(5*time.Second, finish).Stop()
+
+			resp := postAnswer(t, ts, key, answerBody("what is rust", 0, false))
+			defer resp.Body.Close()
+			sc := bufio.NewScanner(resp.Body)
+			for sc.Scan() {
+				if !strings.Contains(sc.Text(), "first words") {
+					continue
+				}
+				select {
+				case <-release:
+					t.Fatal("the first words reached the client only once the model had finished")
+				default:
+				}
+				return
+			}
+			t.Fatal("the stream ended without the first words")
+		})
+	}
 }
 
 // parseSSE reads an SSE body into ordered (event, data) pairs.

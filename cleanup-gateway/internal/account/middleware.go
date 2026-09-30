@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/sunoflow/cleanup-gateway/internal/caller"
+	"github.com/sunoflow/cleanup-gateway/internal/observability"
 )
 
 type ctxKey int
@@ -105,6 +106,7 @@ func Middleware(r *Resolver, legacy LegacyLookup, leaseSecret string, log *slog.
 				}
 				// A Firestore outage must not look like an auth failure.
 				log.Error("account lookup failed", "err", err)
+				observability.Capture(req.Context(), err, "account", "resolve")
 				writeJSON(w, http.StatusServiceUnavailable, map[string]string{
 					"error":   "account_unavailable",
 					"message": "Couldn't check your subscription just now. Try again shortly.",

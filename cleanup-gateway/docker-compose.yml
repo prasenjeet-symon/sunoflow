@@ -20,7 +20,7 @@ services:
       GATEWAY_ADDR: "0.0.0.0:8080"
       BACKEND: gemini
       GEMINI_API_KEY: ${GEMINI_API_KEY:?GEMINI_API_KEY is required — set it in .env}
-      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3-flash-preview}
       GEMINI_TIMEOUT: ${GEMINI_TIMEOUT:-20s}
       GEMINI_THINKING_LEVEL: ${GEMINI_THINKING_LEVEL:-low}
       DB_PATH: /data/keys.db
