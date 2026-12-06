@@ -1,0 +1,852 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Teaching you the language — SunoFlow</title>
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#ffffff">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/styles.css?v=16">
+<style>
+  /* Hold the page back until the auth state is known, so a signed-out visitor
+     never sees a flash of somebody's account shell. Same treatment as
+     dashboard.html. */
+  body[data-state="loading"] .dash-bar,
+  body[data-state="loading"] .dash-main { visibility: hidden; }
+</style>
+</head>
+<body data-state="loading" class="lang-page">
+
+<header class="dash-bar">
+  <div class="shell">
+    <a class="wordmark" href="index.html" aria-label="SunoFlow home">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.9 4.3c2.8 0 4.7 2 4.7 4.8 0 2.5-1.8 3.7-2.9 5.1-.7.9-.9 1.8-.9 2.9 0 1.5-1.2 2.6-2.6 2.6s-2.6-1.2-2.6-2.6c0-1.2.4-2 .4-3.1 0-1.6-1-2.8-1-4.9 0-2.8 2.1-4.8 4.9-4.8z"/><path d="M8.9 7.4c1.4 0 2.2 1 2.2 2.1 0 1.3-1.1 1.9-1.7 2.8-.4.6-.5 1.2-.5 1.9"/><path d="M16.6 10.2a3.6 3.6 0 0 0 0 5.2"/><path d="M19.9 8.2a6.8 6.8 0 0 0 0 9.2"/></svg>
+      SunoFlow
+    </a>
+    <nav class="dash-nav" aria-label="Account">
+      <a href="dashboard.html">Account</a>
+      <a href="language.html" aria-current="page">Language</a>
+    </nav>
+    <div class="dash-who">
+      <img class="avatar" id="avatar" alt="" hidden>
+      <span class="avatar avatar-fallback" id="avatarTxt" aria-hidden="true" hidden></span>
+      <span class="email" id="who"></span>
+      <button class="btn btn-quiet" id="signout" type="button">Sign out</button>
+    </div>
+  </div>
+</header>
+
+<main class="dash-main">
+  <div class="shell">
+
+    <!-- ------------------------------------------------------- header -->
+    <div class="lang-head">
+      <div>
+        <div class="kicker">Language</div>
+        <h1 class="dash-title">Teaching you the language</h1>
+        <p class="sub">What your dictation is quietly teaching you. Lessons are private to your account.</p>
+      </div>
+      <div class="head-actions">
+        <button class="btn pause-btn" type="button" id="pauseBtn" aria-pressed="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5v14M15 5v14"/></svg>
+          <span id="pauseLabel">Pause lessons</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- ---------------------------------------------------- week strip -->
+    <section class="stats" aria-label="This week">
+      <div class="stat"><b id="statWeek">0</b><span>Lessons this week</span></div>
+      <div class="stat"><b id="statPatterns">0</b><span>Patterns worth naming</span></div>
+      <div class="stat"><b id="statDays">0</b><span>Days learning</span></div>
+      <div class="stat"><b id="statRepeats">0</b><span>Repeated moments</span></div>
+    </section>
+
+    <!-- ------------------------------------------------ focus panel -->
+    <section class="focus" id="focusBand" aria-label="This week's focus">
+      <div class="focus-copy">
+        <div class="k" id="focusKicker">This week's focus</div>
+        <h2 id="focusTitle"></h2>
+        <p id="focusBody"></p>
+      </div>
+      <div class="bars-wrap" aria-hidden="true">
+        <div class="bars" id="focusBars"></div>
+        <span id="focusDays">M T W T F S S</span>
+      </div>
+    </section>
+
+    <!-- ------------------------------------------------------ toolbar -->
+    <div class="toolbar" role="toolbar" aria-label="Filter lessons">
+      <button class="chip" type="button" data-filter="all" aria-pressed="true">All <em>0</em></button>
+      <button class="chip" type="button" data-filter="grammar" aria-pressed="false">Grammar <em>0</em></button>
+      <button class="chip" type="button" data-filter="word_choice" aria-pressed="false">Word choice <em>0</em></button>
+      <button class="chip" type="button" data-filter="tone" aria-pressed="false">Tone <em>0</em></button>
+      <button class="chip" type="button" data-filter="clarity" aria-pressed="false">Clarity <em>0</em></button>
+      <button class="chip" type="button" data-filter="filler" aria-pressed="false">Filler <em>0</em></button>
+      <div class="gap"></div>
+      <button class="toggle" type="button" id="unseenToggle" aria-pressed="false"><i></i>Unseen only</button>
+    </div>
+
+    <!-- -------------------------------------------------- grid -->
+    <div class="lang-grid" id="grid">
+      <div class="lesson-list skeleton" id="listPane" aria-label="Lesson list">Loading…</div>
+      <article class="detail" id="detailPane" aria-live="polite"></article>
+    </div>
+
+  </div>
+</main>
+
+<div class="toast" id="toast" role="status"></div>
+
+<script type="module">
+  // Teaching You the Language — web dashboard surface.
+  //
+  // Data contract: .ogcode/specs/teaching-language.md. Lessons live at
+  // users/{uid}/lessons and are written only by the gateway; the browser reads
+  // and deletes them (delete-all), and owns users/{uid}/languagePrefs/settings.
+  // `seen` and `learned` stay in localStorage in v1 because the browser cannot
+  // write lesson documents.
+  //
+  // ?demo=1 renders three seeded lessons without touching Firebase, so the
+  // page can be verified when the emulator/auth is unavailable. The normal
+  // path never uses it.
+
+  const DEMO = new URLSearchParams(location.search).get("demo") === "1";
+
+  const el = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const SEEN_KEY = (id) => "sf.lang.seen." + id;
+  const LEARNED_KEY = (id) => "sf.lang.learned." + id;
+  // Pills only cover the six spec filters, but the contract also allows
+  // "punctuation" issues — those render in the notes, they just have no pill.
+  const KINDS = ["grammar", "word_choice", "tone", "clarity", "filler", "punctuation"];
+  const PILL_KINDS = ["grammar", "word_choice", "tone", "clarity", "filler"];
+  const KIND_LABEL = { grammar: "Grammar", word_choice: "Word choice", tone: "Tone",
+    clarity: "Clarity", filler: "Filler", punctuation: "Punctuation" };
+  const WEEK_MS = 7 * 86400000;
+  const LIMIT = 100;
+
+  const state = {
+    lessons: [],          // normalized, newest first
+    selected: null,
+    filter: "all",
+    unseenOnly: false,
+    paused: false,
+    loaded: false,        // first snapshot (or demo seed) has landed
+  };
+
+  /* ------------------------------------------------------------ helpers */
+
+  const asText = (v, fallback = "") =>
+    typeof v === "string" ? v : (typeof v === "number" && Number.isFinite(v) ? String(v) : fallback);
+
+  const asDate = (v) => {
+    // Firestore Timestamps carry .toDate(); the demo seeds carry plain Dates
+    const d = (v instanceof Date) ? v : v?.toDate?.();
+    return (d instanceof Date && !Number.isNaN(d.getTime())) ? d : null;
+  };
+
+  function normIssue(i) {
+    if (!i || typeof i !== "object") return null;
+    const kind = asText(i.kind);
+    if (!KINDS.includes(kind)) return null;   // punctuation has no pill; still skipped everywhere
+    const quote = asText(i.quote);
+    return {
+      kind,
+      severity: ["minor", "moderate", "major"].includes(i.severity) ? i.severity : "minor",
+      quote,
+      replacement: asText(i.replacement),
+      explanation: asText(i.explanation),
+      rule: asText(i.rule),
+      hasQuote: quote.length > 0,
+    };
+  }
+
+  /** The Firestore doc shape is enforced server-side, but a partial or odd
+      doc must never break this page — every field gets a guarded fallback. */
+  function normLesson(id, d) {
+    if (!d || typeof d !== "object") return null;
+    const raw = asText(d.raw);
+    const summary = asText(d.summary);
+    const headline = asText(d.headline) || (raw ? raw.slice(0, 80) : "Lesson");
+    const issues = (Array.isArray(d.issues) ? d.issues : []).map(normIssue).filter(Boolean).slice(0, 3);
+    const focus = (d.focus && typeof d.focus === "object" && asText(d.focus.pattern))
+      ? { pattern: asText(d.focus.pattern), note: asText(d.focus.note) }
+      : null;
+    const count = Number.isFinite(d.count) && d.count >= 1 ? Math.floor(d.count) : 1;
+    return {
+      id: String(id),
+      raw,
+      cleaned: asText(d.cleaned) || raw,
+      improved: asText(d.improved) || asText(d.cleaned) || raw,
+      tone: asText(d.tone),
+      app: asText(d.app),
+      appCategory: asText(d.appCategory),
+      language: asText(d.language),
+      headline,
+      summary,
+      issues,
+      focus,
+      count,
+      date: asDate(d.updatedAt),
+      seen: localStorage.getItem(SEEN_KEY(id)) === "1",
+      learned: localStorage.getItem(LEARNED_KEY(id)) === "1",
+    };
+  }
+
+  const kindsOf = (l) => l.issues.map((i) => i.kind);
+  function worst(l) {
+    let w = 0;
+    const order = { minor: 1, moderate: 2, major: 3 };
+    l.issues.forEach((i) => { w = Math.max(w, order[i.severity] || 0); });
+    return w === 3 ? "major" : w === 2 ? "moderate" : "minor";
+  }
+
+  const filtered = () => state.lessons.filter((l) => {
+    if (state.unseenOnly && (l.seen || l.learned)) return false;
+    if (state.filter === "all") return true;
+    return kindsOf(l).includes(state.filter);
+  });
+  const pillCount = (f) => state.lessons.filter((l) => kindsOf(l).includes(f)).length;
+  const byId = (id) => state.lessons.find((l) => l.id === id) || null;
+
+  const timeHM = (d) => `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  const dateKey = (d) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+  function startOfDay(d) { const n = new Date(d); n.setHours(0, 0, 0, 0); return n; }
+
+  /** List group label + the detail-head time string. */
+  function groupOf(date) {
+    if (!date) return { label: "Earlier" };
+    const today = startOfDay(new Date());
+    const day = startOfDay(date);
+    const diff = Math.round((today - day) / 86400000);
+    if (diff <= 0) return { label: "Today" };
+    if (diff === 1) return { label: "Yesterday" };
+    return { label: "Earlier", short: date.toLocaleDateString(undefined, { weekday: "short" }) };
+  }
+  function longTime(l) {
+    if (!l.date) return "—";
+    const g = groupOf(l.date);
+    if (g.label === "Today") return timeHM(l.date);
+    if (g.label === "Yesterday") return "Yesterday · " + timeHM(l.date);
+    return `${g.short} ${timeHM(l.date)}`;
+  }
+
+  function showToast(msg) {
+    const t = el("toast");
+    t.textContent = msg;
+    t.classList.add("show");
+    clearTimeout(showToast._t);
+    showToast._t = setTimeout(() => t.classList.remove("show"), 1600);
+  }
+
+  function copyText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(
+        () => showToast("Copied to clipboard"),
+        () => showToast("Copy failed")
+      );
+    } else {
+      showToast("Select and copy the clearer version");
+    }
+  }
+
+  /* ------------------------------------------------------- week strip + focus */
+
+  const weekLessons = () => {
+    const now = Date.now();
+    return state.lessons.filter((l) => l.date && now - l.date.getTime() <= WEEK_MS);
+  };
+
+  function renderStats() {
+    const week = weekLessons();
+    const patterns = new Set(
+      week.filter((l) => l.focus?.pattern).map((l) => l.focus.pattern.trim().toLowerCase())
+    );
+    const days = new Set(week.filter((l) => l.date).map((l) => dateKey(l.date)));
+    const repeats = week.reduce((n, l) => n + Math.max(0, l.count - 1), 0);
+    el("statWeek").textContent = String(week.length);
+    el("statPatterns").textContent = String(patterns.size);
+    el("statDays").textContent = String(days.size);
+    el("statRepeats").textContent = String(repeats);
+  }
+
+  /** Day-by-day bars over the last 7 days, oldest to newest. */
+  function renderBars(week) {
+    const days = [];
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - i);
+      days.push(d);
+    }
+    const perDay = days.map((d) => week.filter((l) => l.date && dateKey(l.date) === dateKey(d)).length);
+    const max = Math.max(1, ...perDay);
+    el("focusBars").innerHTML = perDay.map((n) => {
+      const h = n === 0 ? 5 : 5 + Math.round(27 * (n / max));
+      return `<i style="height:${h}px"${n ? ' class="on"' : ""}></i>`;
+    }).join("");
+    el("focusDays").textContent = days.map((d) => d.toLocaleDateString(undefined, { weekday: "narrow" })).join(" ");
+  }
+
+  /** The top recurring focus.pattern in the window, with its note. */
+  function renderFocus() {
+    const week = weekLessons();
+    renderBars(week);
+    const groups = new Map();
+    week.forEach((l) => {
+      const p = l.focus?.pattern?.trim().toLowerCase();
+      if (!p) return;
+      if (!groups.has(p)) groups.set(p, []);
+      groups.get(p).push(l);
+    });
+    let top = null;
+    groups.forEach((members) => {
+      if (!top) { top = members; return; }
+      const tie = members.length === top.length;
+      if (members.length > top.length || (tie && members.at(-1).date > top.at(-1).date)) top = members;
+    });
+
+    const band = el("focusBand");
+    const kicker = el("focusKicker"), title = el("focusTitle"), body = el("focusBody");
+
+    if (state.paused) {
+      band.classList.add("is-paused");
+      kicker.textContent = "Lessons paused";
+      title.textContent = "Teaching is paused.";
+      body.textContent = "No new lessons will be created from your dictations. Your existing lessons stay here until they expire.";
+      return;
+    }
+    band.classList.remove("is-paused");
+    if (!top) {
+      kicker.textContent = "This week's focus";
+      title.textContent = "Nothing recurring yet.";
+      body.textContent = "When a pattern shows up more than once in a week, it gets named here.";
+      return;
+    }
+    const pattern = top.at(-1).focus.pattern;
+    const note = top.at(-1).focus.note;
+    kicker.textContent = `This week's focus · ${pattern}`;
+    title.textContent = pattern;
+    body.textContent =
+      `${top.length === 1 ? "Once" : `${top.length} times`} in the last 7 days.` +
+      (note ? ` ${note}` : "");
+  }
+
+  function renderPause() {
+    const btn = el("pauseBtn");
+    btn.setAttribute("aria-pressed", String(state.paused));
+    el("pauseLabel").textContent = state.paused ? "Resume lessons" : "Pause lessons";
+    renderFocus();   // the band flips with the pause state
+  }
+
+  /* -------------------------------------------------------------- chips */
+
+  function renderChips() {
+    document.querySelectorAll("[data-filter]").forEach((chip) => {
+      const f = chip.getAttribute("data-filter");
+      const n = f === "all" ? state.lessons.length : pillCount(f);
+      chip.querySelector("em").textContent = String(n);
+      chip.setAttribute("aria-pressed", String(f === state.filter));
+    });
+  }
+
+  /* ------------------------------------------------------ raw highlight */
+
+  function highlightRaw(l) {
+    const text = l.raw;
+    if (!text) return "";
+    let out = "", cursor = 0;
+    const placed = [];
+    const ordered = l.issues
+      .map((issue, idx) => ({ issue, n: idx + 1 }))
+      .filter((x) => x.issue.hasQuote)
+      .sort((a, b) => text.indexOf(a.issue.quote) - text.indexOf(b.issue.quote));
+    ordered.forEach((x) => {
+      const at = text.indexOf(x.issue.quote, cursor);
+      if (at === -1 || placed.includes(x.issue.quote)) return;
+      placed.push(x.issue.quote);
+      out += esc(text.slice(cursor, at));
+      out += `<mark class="hl" data-issue="${x.n}" title="Issue ${x.n}"><span>${esc(x.issue.quote)}</span><sup>${x.n}</sup></mark>`;
+      cursor = at + x.issue.quote.length;
+    });
+    out += esc(text.slice(cursor));
+    return out;
+  }
+
+  /* ------------------------------------------------------------ render */
+
+  function renderList() {
+    const items = filtered();
+    if (!items.length) {
+      listPane.classList.remove("skeleton");
+      listPane.innerHTML = state.lessons.length
+        ? '<div class="empty"><strong>Nothing here yet</strong>Try another filter, or keep talking — the next lesson will find you.</div>'
+        : '<div class="empty"><strong>No lessons yet</strong>Your first lesson appears after a dictation where SunoFlow had something to teach. Keep talking.</div>';
+      return;
+    }
+    let html = "", lastDay = null;
+    items.forEach((l) => {
+      const g = groupOf(l.date).label;
+      if (g !== lastDay) {
+        html += `<div class="group-label">${esc(g)}</div>`;
+        lastDay = g;
+      }
+      html +=
+        `<div class="lesson${l.learned ? " learned" : ""}" role="button" tabindex="0" data-id="${esc(l.id)}" aria-selected="${l.id === state.selected}">` +
+          '<div class="meta">' +
+            `<span class="app">${esc(l.app || "Dictation")}</span><span class="dot"></span>` +
+            `<span>${esc(l.date ? timeHM(l.date) : "—")}</span><span class="dot"></span>` +
+            (l.tone ? `<span class="tone">${esc(l.tone)}</span>` : "") +
+          "</div>" +
+          `<div class="title">${esc(l.headline)}</div>` +
+          `<div class="preview">${esc(l.raw)}</div>` +
+          '<div class="flags">' +
+            (!l.seen && !l.learned ? '<span class="unseen" title="Unseen"></span>' : "") +
+            `<span class="severity ${worst(l)}" title="${worst(l)}"></span>` +
+          "</div>" +
+        "</div>";
+    });
+    listPane.classList.remove("skeleton");
+    listPane.innerHTML = html;
+  }
+
+  function issuesHtml(l) {
+    return l.issues.map((issue, idx) => {
+      const n = idx + 1;
+      const change = issue.replacement
+        ? `<div class="change"><code>${esc(issue.quote)}</code><span class="arrow">→</span><code class="new">${esc(issue.replacement)}</code></div>`
+        : "";
+      return `<div class="issue" id="issue-${n}">` +
+          `<div class="n ${issue.kind}">${n}</div>` +
+          '<div class="body">' +
+            '<div class="top"><span class="kind">' + esc(issue.kind.replace("_", " ")) + "</span>" +
+            (issue.rule ? `<span class="rule">${esc(issue.rule)}</span>` : "") + "</div>" +
+            `<p>${esc(issue.explanation)}</p>` + change +
+          "</div>" +
+        "</div>";
+    }).join("");
+  }
+
+  function renderDetail() {
+    const l = byId(state.selected) || filtered()[0] || null;
+    const pane = el("detailPane");
+
+    if (!l) {
+      pane.innerHTML = state.lessons.length
+        ? '<div class="empty"><strong>No lesson selected</strong>Choose a lesson to see what changed and why.</div>'
+        : "";
+      return;
+    }
+    if (state.selected !== l.id) selectLesson(l.id, { reselect: true });
+
+    const notes = l.issues.length;
+    const practiceChecks = `<ul class="checks"><li>Did you keep every fact?</li>` +
+      `<li>Did you say the point before the caveat?</li>` +
+      `<li>Would it sound right in ${esc(l.app || "this place")}?</li></ul>`;
+
+    pane.innerHTML =
+      '<div class="detail-back"><button type="button" id="backBtn">← All lessons</button></div>' +
+      '<div class="detail-head">' +
+        `<span class="app">${esc(l.app || "Dictation")}</span><span class="sep"></span>` +
+        `<span>${esc(longTime(l))}</span><span class="sep"></span>` +
+        (l.tone ? `<span class="tone">${esc(l.tone)}</span><span class="sep"></span>` : "") +
+        (l.language ? `<span>${esc(l.language)}</span><span class="sep"></span>` : "") +
+        `<span>${notes} note${notes === 1 ? "" : "s"}</span>` +
+      "</div>" +
+      `<h2>${esc(l.headline)}</h2>` +
+      `<div class="verdict"><p>${esc(l.summary)}</p>` +
+        (l.count > 1 ? `<span class="count">Seen ${esc(String(l.count))}×</span>` : "") +
+      "</div>" +
+
+      `<section class="section"><div class="label">What you said <span>Tap a number to read why</span></div>` +
+        `<div class="quote-block">${highlightRaw(l)}</div></section>` +
+
+      `<section class="section"><div class="label">What SunoFlow wrote <span>This went into ${esc(l.app || "your document")}</span></div>` +
+        `<div class="inserted">${esc(l.cleaned)}</div>` +
+        `<p class="section-hint">The polish is deliberately light: it keeps your wording and fixes only what is clearly wrong.</p></section>` +
+
+      `<section class="section"><div class="label">A clearer way <span>Never inserted automatically</span></div>` +
+        `<div class="better"><p>${esc(l.improved)}</p>` +
+        (l.tone ? `<div class="hint">Same meaning, ${esc(l.tone)} voice.</div>` : "") + "</div>" +
+        '<div class="inline-actions"><button type="button" class="mini-btn" data-copy="improved">' +
+          '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>Copy this version</button></div></section>' +
+
+      `<section class="section"><div class="label">Why <span>${notes} note${notes === 1 ? "" : "s"}</span></div>` +
+        `<div class="issues">${issuesHtml(l)}</div></section>` +
+
+      (l.focus
+        ? '<div class="pattern">' +
+            '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v3M12 18v3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M3 12h3M18 12h3M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/></svg>' +
+            `<div><b>Pattern · ${esc(l.focus.pattern)}</b><p>${esc(l.focus.note)}</p></div></div>`
+        : "") +
+
+      '<div class="actions">' +
+        `<button type="button" class="btn btn-primary" data-copy="improved">` +
+          '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>Copy clearer version</button>' +
+        '<button type="button" class="btn btn-quiet" data-practice>Practice</button>' +
+        '<div class="gap"></div>' +
+        `<button type="button" class="btn btn-quiet" data-learned>${l.learned ? "Learned ✓" : "Mark as learned"}</button>` +
+      "</div>" +
+
+      '<div class="footer-note"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>' +
+        '<span>Speech recognition can mishear words. Lessons coach your language, not the microphone. ' +
+        'Lessons stay in your account and expire after 90 days. ' +
+        '<button type="button" class="delete-link" id="deleteAll">Delete all lessons</button></span></div>' +
+
+      '<div class="practice" id="practiceBox" hidden>' +
+        '<div class="practice-head"><b>Say it again, better</b><span>Practice · preview</span></div>' +
+        '<div class="practice-body">' +
+          "<p>Rewrite the sentence in your own words. Keep the meaning; lose the hedge.</p>" +
+          '<textarea id="practiceInput" aria-label="Your rewrite" placeholder="Type or dictate your version…"></textarea>' +
+          '<div class="row"><button type="button" class="btn btn-primary" id="compareBtn">Compare</button>' +
+          '<button type="button" class="btn btn-quiet" id="closePractice">Close</button></div>' +
+          `<div class="result" id="practiceResult"><div class="label">A clearer way</div><p>${esc(l.improved)}</p>${practiceChecks}</div>` +
+        "</div>" +
+      "</div>";
+
+    wireDetail(l);
+    renderList();   // selection and seen/learned state may have changed
+  }
+
+  /** Marks a lesson seen (persisted locally) and records the selection. */
+  function selectLesson(id, { reselect = false } = {}) {
+    state.selected = id;
+    const l = byId(id);
+    if (l && !l.seen) {
+      l.seen = true;
+      try { localStorage.setItem(SEEN_KEY(id), "1"); } catch { /* private mode */ }
+    }
+    if (reselect) { state.selected = id; }
+  }
+
+  /* -------------------------------------------------------------- wiring */
+
+  function wireDetail(l) {
+    const pane = el("detailPane");
+
+    pane.querySelectorAll("[data-copy]").forEach((btn) => {
+      btn.addEventListener("click", () => copyText(l.improved));
+    });
+
+    pane.querySelectorAll(".hl").forEach((mark) => {
+      mark.addEventListener("click", () => {
+        const target = pane.querySelector("#issue-" + mark.getAttribute("data-issue"));
+        if (target) target.scrollIntoView({ behavior: "smooth", block: "center" });
+      });
+    });
+
+    pane.querySelector("#backBtn")?.addEventListener("click", () => {
+      el("grid").classList.remove("showing-detail");
+    });
+
+    const practiceBtn = pane.querySelector("[data-practice]");
+    const box = pane.querySelector("#practiceBox");
+    practiceBtn?.addEventListener("click", () => {
+      box.hidden = false;
+      pane.querySelector("#practiceInput")?.focus();
+      box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+    pane.querySelector("#closePractice")?.addEventListener("click", () => { box.hidden = true; });
+
+    const compare = pane.querySelector("#compareBtn");
+    const input = pane.querySelector("#practiceInput");
+    const result = pane.querySelector("#practiceResult");
+    compare?.addEventListener("click", () => {
+      if (!input?.value.trim()) { input?.focus(); return; }
+      result.classList.add("show");
+      showToast("Compare your version with the clearer way");
+    });
+
+    pane.querySelector("[data-learned]")?.addEventListener("click", () => {
+      l.learned = !l.learned;
+      if (l.learned) l.seen = true;
+      try {
+        if (l.learned) localStorage.setItem(LEARNED_KEY(l.id), "1");
+        else localStorage.removeItem(LEARNED_KEY(l.id));
+      } catch { /* private mode */ }
+      renderList();
+      renderDetail();
+    });
+
+    pane.querySelector("#deleteAll")?.addEventListener("click", deleteAllLessons);
+  }
+
+  const listPane = el("listPane");
+  const grid = el("grid");
+
+  function onLessonRow(e) {
+    const row = e.target.closest(".lesson");
+    if (!row) return;
+    selectLesson(row.getAttribute("data-id"));
+    renderDetail();
+    if (window.innerWidth <= 900) grid.classList.add("showing-detail");
+  }
+  listPane.addEventListener("click", onLessonRow);
+  listPane.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    e.preventDefault();
+    onLessonRow(e);
+  });
+
+  document.querySelectorAll("[data-filter]").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      state.filter = chip.getAttribute("data-filter");
+      // auto-picking the top hit is display only — the dot clears on a real
+      // user click, so filtered views can't mark their own contents seen
+      const first = filtered()[0];
+      if (first) state.selected = first.id; else state.selected = null;
+      renderChips();
+      renderList();
+      renderDetail();
+    });
+  });
+
+  el("unseenToggle").addEventListener("click", function () {
+    state.unseenOnly = !state.unseenOnly;
+    this.setAttribute("aria-pressed", String(state.unseenOnly));
+    const first = filtered()[0];
+    if (first) state.selected = first.id; else state.selected = null;
+    renderList();
+    renderDetail();
+  });
+
+  el("pauseBtn").addEventListener("click", () => setPaused(!state.paused));
+
+  el("signout").addEventListener("click", () => {
+    // firebase mode replaces this handler; demo keeps the mockup behaviour
+    showToast("This is a demo preview — no account is attached");
+  });
+
+  /* ------------------------------------------------------ data changes */
+
+  function afterLessonsChanged() {
+    if (!byId(state.selected)) {
+      const first = filtered()[0];
+      state.selected = first ? first.id : null;
+    }
+    state.loaded = true;
+    renderChips();
+    renderStats();
+    renderFocus();
+    renderList();
+    renderDetail();
+  }
+
+  /* ------------------------------------------------- demo (?demo=1) */
+
+  const DEMO_LESSONS = [
+    {
+      id: "demo-l1",
+      raw: "hey so i think maybe the deploy is kind of broken and we should probably take a look at it when someone gets a chance",
+      cleaned: "Hey, so I think maybe the deploy is kind of broken, and we should probably take a look at it when someone gets a chance.",
+      improved: "The deploy is broken — can someone take a look when they get a chance?",
+      tone: "professional", app: "Slack", appCategory: "chat", language: "en",
+      verdict: "needs_work",
+      headline: "Cut the hedges and name the problem",
+      summary: "A greeting, two hedges, and a vague “kind of” made a real outage sound like a maybe.",
+      issues: [
+        { kind: "filler", severity: "minor", quote: "hey so", replacement: "", rule: "",
+          explanation: "A greeting is fine; “so” only delays the sentence." },
+        { kind: "tone", severity: "moderate", quote: "i think maybe", replacement: "", rule: "hedging",
+          explanation: "Softeners before the point. In a work channel, stating the problem plainly reads as confident, not rude." },
+        { kind: "word_choice", severity: "minor", quote: "kind of broken", replacement: "broken", rule: "",
+          explanation: "“Kind of” weakens a real problem. If it is broken, say broken." },
+      ],
+      focus: { pattern: "Hedging", note: "This is the third time since Monday. Try the point first, then the caveat." },
+      count: 6,
+    },
+    {
+      id: "demo-l2",
+      raw: "i am looking forward to meet you next week and discuss the proposal",
+      cleaned: "I am looking forward to meeting you next week and discuss the proposal.",
+      improved: "I am looking forward to meeting you next week to discuss the proposal.",
+      tone: "formal", app: "Gmail", appCategory: "mail", language: "en",
+      verdict: "needs_work",
+      headline: "After “looking forward to”, use -ing",
+      summary: "The cleanup caught the grammar. “To discuss” makes the purpose clearer.",
+      issues: [
+        { kind: "grammar", severity: "moderate", quote: "looking forward to meet you", replacement: "looking forward to meeting you", rule: "gerund after preposition",
+          explanation: "The “to” belongs to “looking forward to”, so the verb after it takes -ing — “to meeting you”." },
+        { kind: "clarity", severity: "minor", quote: "next week and discuss the proposal", replacement: "next week to discuss the proposal", rule: "purpose",
+          explanation: "“To discuss” shows why you are meeting. “And discuss” leaves the reader to infer it." },
+      ],
+      focus: { pattern: "Gerund after a preposition", note: "Second time this month. The “to” in “looking forward to” is a preposition, not an infinitive." },
+      count: 2,
+    },
+    {
+      id: "demo-l3",
+      raw: "we shipped the fix on friday and the tests are green but the dashboard still shows the old numbers so i think we need to redeploy before the demo on monday",
+      cleaned: "We shipped the fix on Friday, and the tests are green, but the dashboard still shows the old numbers, so I think we need to redeploy before the demo on Monday.",
+      improved: "We shipped the fix on Friday and the tests are green. The dashboard still shows the old numbers, though, so let's redeploy before Monday's demo.",
+      tone: "casual", app: "Notion", appCategory: "docs", language: "en",
+      verdict: "needs_work",
+      headline: "One sentence, four ideas",
+      summary: "The facts are all there; a sentence break lets the reader hold them.",
+      issues: [
+        { kind: "clarity", severity: "moderate",
+          quote: "and the tests are green but the dashboard still shows the old numbers so",
+          replacement: ". The tests are green; the dashboard still shows the old numbers, so", rule: "sentence break",
+          explanation: "Four ideas in one breath. A full stop after “green” lets each fact land before the next one arrives." },
+        { kind: "word_choice", severity: "minor", quote: "i think we need to", replacement: "let's", rule: "directness",
+          explanation: "“I think we need to” buries the ask. “Let's” proposes the action without making it a demand." },
+      ],
+      focus: { pattern: "Run-on sentences", note: "You tend to join three or four updates with “and … but … so”. One break per idea is enough." },
+      count: 4,
+    },
+  ];
+
+  function bootDemo() {
+    const h = 3600000;
+    const seeded = DEMO_LESSONS.map((l, i) => ({
+      ...l,
+      createdAt: new Date(Date.now() - (i + 1) * 20 * h),
+      updatedAt: new Date(Date.now() - [2, 3, 26][i] * h),
+    }));
+    state.lessons = seeded.map((l) => normLesson(l.id, l)).filter(Boolean);
+    document.body.dataset.state = "ready";
+    afterLessonsChanged();
+  }
+
+  /* -------------------------------------------------- firebase path */
+
+  /** Replaces the demo sign-out stub. */
+  function wireSignout(auth, signOut) {
+    el("signout").onclick = async () => {
+      el("signout").disabled = true;
+      try { await signOut(auth); } finally { location.replace("login.html"); }
+    };
+  }
+
+  async function bootFirebase() {
+    // Same modules and versions as dashboard.html. Loaded only when the page
+    // runs for real, so ?demo=1 never depends on the network.
+    const [{ auth, db }, authMod, fsMod] = await Promise.all([
+      import("./assets/firebase-init.js?v=13"),
+      import("https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js"),
+      import("https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js"),
+    ]);
+    const { onAuthStateChanged, signOut } = authMod;
+    const { collection, query, orderBy, limit, onSnapshot, doc, getDoc, setDoc, writeBatch } = fsMod;
+
+    onAuthStateChanged(auth, (user) => {
+      if (!user) { location.replace("login.html"); return; }
+
+      el("who").textContent = user.email || "";
+      const img = el("avatar");
+      const txt = el("avatarTxt");
+      if (user.photoURL) {
+        img.src = user.photoURL;
+        img.hidden = false;
+      } else {
+        const name = (user.displayName || user.email || "?").trim();
+        txt.textContent = name.split(/[\s@._]+/).filter(Boolean).slice(0, 2)
+          .map((p) => p[0].toUpperCase()).join("") || "?";
+        txt.hidden = false;
+      }
+      wireSignout(auth, signOut);
+      document.body.dataset.state = "ready";
+
+      const lessonsCol = collection(db, "users", user.uid, "lessons");
+      const q = query(lessonsCol, orderBy("updatedAt", "desc"), limit(LIMIT));
+
+      onSnapshot(
+        q,
+        (snap) => {
+          state.lessons = snap.docs.map((d) => normLesson(d.id, d.data())).filter(Boolean);
+          afterLessonsChanged();
+        },
+        (err) => {
+          console.error("lessons listener stopped:", err);
+          state.loaded = true;
+          listPane.classList.remove("skeleton");
+          listPane.innerHTML =
+            '<div class="empty error-row"><strong>Couldn\'t load your lessons just now.</strong>' +
+            'Check your connection, then try again. <button type="button" class="btn btn-quiet" data-reload>Reload</button></div>';
+          listPane.querySelector("[data-reload]")?.addEventListener("click", () => location.reload());
+        }
+      );
+
+      // Pause pref: users/{uid}/languagePrefs/settings {enabled}. Missing ⇒ enabled.
+      getDoc(doc(db, "users", user.uid, "languagePrefs", "settings"))
+        .then((snap) => {
+          state.paused = snap.exists() ? snap.data().enabled === false : false;
+          renderPause();
+        })
+        .catch((err) => {
+          console.error("pause pref:", err);
+          renderPause();
+        });
+    });
+
+    window.__langPauseWrite = async (paused) => {
+      const user = auth.currentUser;
+      if (!user) return;
+      await setDoc(doc(db, "users", user.uid, "languagePrefs", "settings"),
+        { enabled: !paused }, { merge: true });
+    };
+
+    window.__langDeleteAll = async (ids) => {
+      const user = auth.currentUser;
+      if (!user) return;
+      for (let i = 0; i < ids.length; i += 400) {
+        const batch = writeBatch(db);
+        ids.slice(i, i + 400).forEach((id) => batch.delete(doc(db, "users", user.uid, "lessons", id)));
+        await batch.commit();
+      }
+    };
+  }
+
+  async function setPaused(paused) {
+    const was = state.paused;
+    state.paused = paused;
+    renderPause();
+    try {
+      if (DEMO) return;
+      await window.__langPauseWrite(paused);
+      showToast(paused ? "Lessons paused" : "Lessons resumed");
+    } catch (err) {
+      console.error("pause write:", err);
+      state.paused = was;
+      renderPause();
+      showToast("Couldn't save that — try again");
+    }
+  }
+
+  async function deleteAllLessons() {
+    if (!state.lessons.length) { showToast("Nothing to delete"); return; }
+    if (!confirm("Delete all lessons? This cannot be undone.")) return;
+    const ids = state.lessons.map((l) => l.id);
+    try {
+      if (DEMO) {
+        state.lessons = [];
+      } else {
+        await window.__langDeleteAll(ids);
+      }
+      showToast("All lessons deleted");
+      afterLessonsChanged();
+      // the listener re-renders with the (now empty) truth when the delete lands
+    } catch (err) {
+      console.error("delete all:", err);
+      showToast("Couldn't delete lessons — try again");
+    }
+  }
+
+  /* ------------------------------------------------------------- boot */
+
+  if (DEMO) {
+    bootDemo();
+  } else {
+    bootFirebase().catch((err) => {
+      console.error("language page failed to start:", err);
+      document.body.dataset.state = "ready";
+      listPane.classList.remove("skeleton");
+      listPane.innerHTML =
+        '<div class="empty error-row"><strong>Couldn\'t load your lessons just now.</strong>' +
+        'Check your connection, then try again. <button type="button" class="btn btn-quiet" data-reload>Reload</button></div>';
+      listPane.querySelector("[data-reload]")?.addEventListener("click", () => location.reload());
+    });
+  }
+</script>
+</body>
+</html>

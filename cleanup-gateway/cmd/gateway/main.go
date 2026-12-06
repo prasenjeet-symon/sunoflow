@@ -22,6 +22,7 @@ import (
 	"github.com/sunoflow/cleanup-gateway/internal/ratelimit"
 	"github.com/sunoflow/cleanup-gateway/internal/server"
 	"github.com/sunoflow/cleanup-gateway/internal/store"
+	"github.com/sunoflow/cleanup-gateway/internal/teach"
 )
 
 func main() {
@@ -52,10 +53,14 @@ func main() {
 	// another means implementing backend.Backend and adding a case here.
 	var be backend.Backend
 	var activeModel string
+	// teachBE is the teaching seam, nil unless the backend implements it. It
+	// is recorded separately because be is the generic Backend, and the queue
+	// must not take a non-teaching one.
+	var teachBE backend.TeachBackend
 	switch cfg.Backend {
 	case "gemini":
 		activeModel = cfg.GeminiModel
-		be = &backend.GeminiBackend{
+		gbe := &backend.GeminiBackend{
 			APIKey:        cfg.GeminiAPIKey,
 			Model:         cfg.GeminiModel,
 			BaseURL:       cfg.GeminiURL,
@@ -89,7 +94,15 @@ func main() {
 			TryonTimeout:     cfg.TryonTimeout,
 			TryonImageSize:   cfg.TryonImageSize,
 			TryonAspectRatio: cfg.TryonAspectRatio,
+
+			// Teaching You the Language: separate model + deadline, same seam
+			// pattern (the queue below calls be.Teach).
+			TeachModel:         cfg.TeachModel,
+			TeachThinkingLevel: cfg.TeachThinking,
+			TeachTimeout:       cfg.TeachTimeout,
 		}
+		be = gbe
+		teachBE = gbe
 	default:
 		logger.Error("unsupported backend", "backend", cfg.Backend)
 		os.Exit(1)
@@ -220,6 +233,46 @@ func main() {
 			"lease_secret", map[bool]string{true: "default", false: "custom"}[cfg.LeaseSecret == ""])
 	} else {
 		logger.Warn("FIREBASE_PROJECT not set — subscriptions are NOT enforced")
+	}
+
+	// Teaching You the Language. On by default, and only when a Firebase
+	// project exists — lessons live in each user's own Firestore. When it is
+	// off, or there is no project, srv.Teach stays nil and the gateway behaves
+	// byte-identically to today. The store reuses account.New's exact
+	// credential path: FIREBASE_PROJECT / FIREBASE_CREDENTIALS, no second one.
+	if cfg.TeachEnabled {
+		if cfg.FirebaseProject == "" {
+			logger.Warn("teaching disabled: TEACH_ENABLED but FIREBASE_PROJECT is not set — lessons have nowhere to live")
+		} else {
+			retentionDays := cfg.TeachRetentionDays
+			if retentionDays <= 0 {
+				// A zero or negative retention would set expiresAt in the past
+				// and TTL every lesson out of existence on its first write.
+				retentionDays = 90
+			}
+			ts, err := teach.NewFirestoreStore(context.Background(), cfg.FirebaseProject, cfg.FirebaseCredentials,
+				time.Duration(retentionDays)*24*time.Hour)
+			if err != nil {
+				logger.Error("could not reach Firestore for teaching", "err", err)
+				os.Exit(1)
+			}
+			defer func() { _ = ts.Close() }()
+			srv.Teach = teach.NewQueue(teachBE, ts, st, cfg.TeachQuotaDaily, cfg.TeachHardDaily,
+				cfg.TeachWorkers, cfg.TeachQueue, cfg.TeachTimeout, stats, logger)
+			// Drain on shutdown. Deferred last, so it runs FIRST when the
+			// worker lessons land in ts (closed after) and the quota rows in
+			// st (closed after that); after httpServer.Shutdown returns there
+			// are no new enqueues left to race the drain.
+			defer srv.Teach.Close()
+			logger.Info("teaching enabled",
+				"model", cfg.TeachModel,
+				"workers", cfg.TeachWorkers,
+				"queue", cfg.TeachQueue,
+				"quota_daily", cfg.TeachQuotaDaily,
+				"retention_days", retentionDays)
+		}
+	} else {
+		logger.Info("teaching disabled (TEACH_ENABLED)")
 	}
 
 	handler := observability.Middleware(server.NewMux(srv, limiter, answerLimiter, sttLimiter, controlLimiter, tryonLimiter, cfg.AdminToken, accounts))

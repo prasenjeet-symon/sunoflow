@@ -87,6 +87,12 @@ CREATE TABLE IF NOT EXISTS tryon_usage (
   count       INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (key_id, day)
 );
+CREATE TABLE IF NOT EXISTS teach_usage (
+  key_id      TEXT NOT NULL,
+  day         TEXT NOT NULL,
+  count       INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (key_id, day)
+);
 `)
 	if err != nil {
 		return fmt.Errorf("migrate: %w", err)
@@ -363,6 +369,48 @@ func (s *Store) IncrementTryonUsage(ctx context.Context, keyID string) error {
 		return fmt.Errorf("increment tryon usage: %w", err)
 	}
 	return nil
+}
+
+// ReserveTeachUsage atomically reserves both the account's daily lesson
+// allowance and the gateway-wide ceiling, on the teach_usage ledger — the
+// same shape as ReserveSTTUsage. A teaching lesson is a background extra
+// model call per qualifying dictation, metered separately from dictation and
+// the other paid features so none of them can crowd it out or be crowded out
+// by it.
+//
+// The caller (the teach worker, not the request path) treats a false with a
+// nil error as "quota exhausted — drop the lesson, tell analytics" and an
+// error as "cannot meter — refuse the spend". Either way only the lesson is
+// suppressed; nothing a user is waiting for is affected.
+func (s *Store) ReserveTeachUsage(ctx context.Context, keyID string, accountLimit, globalLimit int) (bool, error) {
+	day := time.Now().UTC().Format("2006-01-02")
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("reserve teach usage transaction: %w", err)
+	}
+	reserve := func(id string, limit int) (bool, error) {
+		res, err := tx.ExecContext(ctx,
+			`INSERT INTO teach_usage (key_id, day, count) VALUES (?, ?, 1)
+			 ON CONFLICT(key_id, day) DO UPDATE SET count = count + 1 WHERE count < ?`,
+			id, day, limit)
+		if err != nil {
+			return false, err
+		}
+		n, err := res.RowsAffected()
+		return n > 0, err
+	}
+	ok, err := reserve(keyID, accountLimit)
+	if err == nil && ok && globalLimit > 0 {
+		ok, err = reserve("__gateway__", globalLimit)
+	}
+	if err != nil || !ok {
+		_ = tx.Rollback()
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit teach usage reservation: %w", err)
+	}
+	return true, nil
 }
 
 // Close closes the underlying database.

@@ -17,6 +17,7 @@ import (
 	"github.com/sunoflow/cleanup-gateway/internal/cleanup"
 	"github.com/sunoflow/cleanup-gateway/internal/ratelimit"
 	"github.com/sunoflow/cleanup-gateway/internal/store"
+	"github.com/sunoflow/cleanup-gateway/internal/teach"
 )
 
 // Server holds the dependencies injected into handlers.
@@ -63,6 +64,12 @@ type Server struct {
 	// TryonModel names the image model for analytics only (the backend
 	// resolves the real model from its own config); "" reports "unknown".
 	TryonModel string
+
+	// --- Teaching You the Language (background queue) ---
+	// Teach enqueues a lesson job after the cleanup response is written; nil
+	// means off and handleCleanup never touches it. The queue owns its own
+	// workers, quota and timeout; this side only gates and enqueues.
+	Teach *teach.Queue
 }
 
 // clientHeader is how a sidecar says what it is: "<os>/<version>", e.g.
@@ -363,6 +370,39 @@ func (s *Server) handleCleanup(w http.ResponseWriter, r *http.Request) {
 			"app_version": clientVersion,
 		},
 	})
+
+	// Teaching You the Language: one bounded background job per qualifying
+	// dictation, after the response is written and counted — nothing below
+	// can fail the request or change its bytes. Eligibility mirrors the
+	// plan: a paired account (a legacy key has no Firestore to live in),
+	// cleanup changed the text, and the utterance is long enough to be worth
+	// a lesson. The app name and category are the already-resolved display
+	// name / closed category; the window title never travels further.
+	if s.Teach != nil && id.UID != "" {
+		job := teach.Job{
+			UID:         id.UID,
+			Raw:         text,
+			Cleaned:     cleaned,
+			Tone:        tone.String(),
+			App:         appName,
+			AppCategory: string(appCat),
+		}
+		if teach.Eligible(job) && !s.Teach.Enqueue(job) {
+			// A full (or closing) queue drops. The response is already out;
+			// only the lesson is lost, and the outcome says so — the worker
+			// records every other teach outcome, so no double-counting.
+			s.Logger.Warn("teach queue full; dropping lesson")
+			s.Analytics.Capture(analytics.Event{
+				Name:       "teach",
+				DistinctID: id.UID,
+				Properties: map[string]any{
+					"outcome":      "queue_full",
+					"tone":         tone.String(),
+					"app_category": string(appCat),
+				},
+			})
+		}
+	}
 }
 
 // runCleanup applies the two-pass cleanup contract:

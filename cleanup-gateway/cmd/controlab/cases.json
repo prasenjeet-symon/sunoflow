@@ -1,0 +1,144 @@
+{
+  "screens": {
+    "settings": {
+      "file": "/tmp/ab-desktop-1.png",
+      "app": "Firefox",
+      "window": "Boomstack — Teacher Console"
+    },
+    "courses": {
+      "file": "/tmp/ab-shot-courses.png",
+      "app": "Firefox",
+      "window": "Courses for founders and operators — Boomstack"
+    },
+    "teacher": {
+      "file": "/tmp/ab-shot-teacher-dash.png",
+      "app": "Firefox",
+      "window": "Boomstack — Teacher Console"
+    },
+    "student": {
+      "file": "/tmp/ab-shot-signin.png",
+      "app": "Firefox",
+      "window": "This is the student app. — Boomstack"
+    }
+  },
+  "cases": [
+    {
+      "id": "s1-save",
+      "screen": "settings",
+      "goal": "Save the changes I made to this course",
+      "expect": "click",
+      "box": [2711, 1972, 2949, 2035]
+    },
+    {
+      "id": "s1-add-outcome",
+      "screen": "settings",
+      "goal": "Add another outcome to this course",
+      "expect": "click",
+      "box": [713, 1588, 1003, 1653]
+    },
+    {
+      "id": "s1-remove-outcome2",
+      "screen": "settings",
+      "goal": "Remove the second outcome from the list",
+      "expect": "click",
+      "box": [1789, 1379, 1948, 1442]
+    },
+    {
+      "id": "s1-cert",
+      "screen": "settings",
+      "goal": "Change when the certificate is issued",
+      "expect": "click",
+      "box": [2087, 585, 2923, 652]
+    },
+    {
+      "id": "s1-materials",
+      "screen": "settings",
+      "goal": "Click into the materials field so I can edit it",
+      "expect": "click",
+      "box": [718, 768, 1954, 988]
+    },
+    {
+      "id": "s1-shortdesc-type",
+      "screen": "settings",
+      "goal": "Write a new short description into that field",
+      "expect": "click",
+      "box": [718, 460, 1954, 676]
+    },
+    {
+      "id": "s2-search",
+      "screen": "courses",
+      "goal": "Search the catalogue for a fundraising course",
+      "expect": "click",
+      "box": [617, 1492, 1062, 1551]
+    },
+    {
+      "id": "s2-fundraising",
+      "screen": "courses",
+      "goal": "Filter the catalogue to fundraising",
+      "expect": "click",
+      "box": [617, 1813, 927, 1865]
+    },
+    {
+      "id": "s2-viewcourse",
+      "screen": "courses",
+      "goal": "Open the first course in the list",
+      "expect": "click",
+      "box": [2652, 1828, 2916, 1887]
+    },
+    {
+      "id": "s2-howcohort",
+      "screen": "courses",
+      "goal": "Show me how a cohort runs",
+      "expect": "click",
+      "box": [940, 1003, 1206, 1071]
+    },
+    {
+      "id": "s2-scroll",
+      "screen": "courses",
+      "goal": "Scroll down to see more courses",
+      "expect": "scroll"
+    },
+    {
+      "id": "s2-login",
+      "screen": "courses",
+      "goal": "Log in to my account",
+      "expect": "click",
+      "box": [2569, 355, 2701, 417]
+    },
+    {
+      "id": "s3-studio",
+      "screen": "teacher",
+      "goal": "Open the studio for my next session",
+      "expect": "click",
+      "box": [650, 1276, 960, 1350]
+    },
+    {
+      "id": "s3-queued",
+      "screen": "teacher",
+      "goal": "Read the questions queued for me",
+      "expect": "click",
+      "box": [979, 1276, 1376, 1350]
+    },
+    {
+      "id": "s3-viewall",
+      "screen": "teacher",
+      "goal": "See all the questions waiting for an answer",
+      "expect": "click",
+      "box": [1660, 1466, 1760, 1492]
+    },
+    {
+      "id": "s4-console",
+      "screen": "student",
+      "goal": "Take me to the teaching console",
+      "expect": "click",
+      "box": [1313, 1978, 2190, 2077]
+    },
+    {
+      "id": "s4-signout",
+      "screen": "student",
+      "goal": "Sign out of this account",
+      "expect": "click",
+      "box": [1636, 2113, 1806, 2142]
+    }
+  ]
+}

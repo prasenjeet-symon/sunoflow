@@ -153,3 +153,15 @@ type TryonBackend interface {
 	// TryonName identifies the provider for logging and analytics.
 	TryonName() string
 }
+
+// TeachBackend is the optional one-shot language-teaching seam (Teaching You
+// the Language). It is its own interface for the same reason the control and
+// tryon seams are: the teach queue is wired only when a backend supports it,
+// so a backend without teaching keeps cleanup, answer and control untouched.
+// prompt is the fully built teaching prompt (internal/teach owns it); the
+// reply is one JSON object, strictness enforced by the teach package's
+// validator, not here.
+type TeachBackend interface {
+	// Teach sends the built prompt and returns the model's text response.
+	Teach(ctx context.Context, prompt string) (string, error)
+}

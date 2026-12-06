@@ -119,6 +119,21 @@ type GeminiBackend struct {
 	// e.g. "3:4" — a portrait that suits a person photo). Empty omits it.
 	TryonAspectRatio string
 
+	// --- Teaching You the Language (separate seam) ---
+	// TeachModel is the model language lessons go to (TEACH_MODEL). Like the
+	// control seam there is a fallback to Model, so a deployment that never
+	// sets it still works; unlike try-on, judging a transcript needs no
+	// special-purpose model.
+	TeachModel string
+	// TeachThinkingLevel overrides ThinkingLevel for Teach only
+	// (TEACH_THINKING_LEVEL): a lesson is a judgement about style, so it may
+	// want a different floor than mechanical cleanup. Empty falls back to
+	// ThinkingLevel.
+	TeachThinkingLevel string
+	// TeachTimeout is the total deadline for one teach call (TEACH_TIMEOUT).
+	// Zero falls back to Timeout.
+	TeachTimeout time.Duration
+
 	// answerClient wraps b.Client's transport (built once) for the streaming
 	// answer path — see answerHTTPClient.
 	answerClientOnce sync.Once
@@ -216,8 +231,13 @@ type geminiGenConfig struct {
 	// unset — so this is the only lever that actually trims image tokens.
 	// Omitted (empty) when a call carries no image (cleanup's usual case, and
 	// answer/control calls with no screenshot).
-	MediaResolution string                `json:"mediaResolution,omitempty"`
-	ThinkingConfig  *geminiThinkingConfig `json:"thinkingConfig,omitempty"`
+	MediaResolution string `json:"mediaResolution,omitempty"`
+	// ResponseMimeType forces the reply to be that MIME type — "application/json"
+	// is how the teaching pass gets one JSON object back (teach.ParseAndValidate
+	// still validates strictly; this only makes the model emit parseable
+	// JSON). Omitted on every other seam.
+	ResponseMimeType string                `json:"responseMimeType,omitempty"`
+	ThinkingConfig   *geminiThinkingConfig `json:"thinkingConfig,omitempty"`
 }
 
 type geminiThinkingConfig struct {
@@ -477,6 +497,57 @@ func (b *GeminiBackend) PlanAction(ctx context.Context, prompt string, imageJPEG
 	}
 	text, err := textFromResponse(out)
 	return text, usageFromResponse(out), err
+}
+
+// Teach implements backend.TeachBackend (Teaching You the Language): one
+// generateContent call, reply forced to one JSON object via
+// responseMimeType, temperature 0 (a lesson is a judgement, not a roll of the
+// dice), and its own model/thinking/timeout seams. The prompt arrives fully
+// built from internal/teach — this method never sees transcript text beyond
+// what that prompt carries, and the call path logs none of it.
+func (b *GeminiBackend) Teach(ctx context.Context, prompt string) (string, error) {
+	reqBody := geminiRequest{
+		Contents: []geminiContent{
+			{Role: "user", Parts: []geminiPart{{Text: prompt}}},
+		},
+		GenerationConfig: geminiGenConfig{
+			Temperature:      0.0,
+			ResponseMimeType: "application/json",
+		},
+	}
+	teachThinking := b.TeachThinkingLevel
+	if teachThinking == "" {
+		teachThinking = b.ThinkingLevel
+	}
+	if teachThinking != "" {
+		reqBody.GenerationConfig.ThinkingConfig = &geminiThinkingConfig{
+			ThinkingLevel: teachThinking,
+		}
+	}
+
+	body, err := json.Marshal(reqBody)
+	if err != nil {
+		return "", fmt.Errorf("marshal gemini request: %w", err)
+	}
+	return b.callOneShot(ctx, body, b.teachModel(), b.teachTimeout())
+}
+
+// teachModel resolves which model teach requests use (TEACH_MODEL; falls
+// back to the cleanup model when unset).
+func (b *GeminiBackend) teachModel() string {
+	if b.TeachModel != "" {
+		return b.TeachModel
+	}
+	return b.Model
+}
+
+// teachTimeout is the total deadline for one teach call. Zero falls back to
+// Timeout.
+func (b *GeminiBackend) teachTimeout() time.Duration {
+	if b.TeachTimeout != 0 {
+		return b.TeachTimeout
+	}
+	return b.Timeout
 }
 
 // computerUseArgs decodes the args of a computer_use function_call. Fields are

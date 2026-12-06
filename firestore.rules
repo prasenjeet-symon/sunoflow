@@ -68,6 +68,22 @@ service cloud.firestore {
         allow read: if isOwner(uid);
         allow write: if false;
       }
+
+      // Teaching You the Language. Lessons are written only by the gateway's
+      // Admin SDK (it has the transcript and the model's analysis), so the
+      // browser cannot forge or edit one. The owner may read them and delete
+      // them — "seen" and "learned" are kept in localStorage in v1.
+      match /lessons/{lessonId} {
+        allow read, delete: if isOwner(uid);
+        allow create, update: if false;
+      }
+
+      // The pause switch lives beside the lessons because the gateway worker
+      // reads it while deciding whether to generate a new one. Owner-owned,
+      // and the only teaching document the browser may write.
+      match /languagePrefs/{docId} {
+        allow read, write: if isOwner(uid);
+      }
     }
 
     // Pairing tickets hold a one-time API key in flight, and api-key records

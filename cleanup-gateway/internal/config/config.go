@@ -159,6 +159,23 @@ type Config struct {
 	STTQuotaDaily int           // default per-account transcriptions/day
 	STTHardDaily  int           // gateway-wide transcriptions/day, all accounts together
 
+	// Teaching You the Language: a second, separate model pass per qualifying
+	// dictation, run in a bounded background queue after the cleanup response
+	// is written, storing small language lessons in each user's own Firestore.
+	// Off unless TEACH_ENABLED *and* FIREBASE_PROJECT are both set — the
+	// lessons need the user's account to live in. The model/deadline/quota
+	// seams are independent from cleanup for the same reason answer's are:
+	// this is a different workload with a different budget.
+	TeachEnabled       bool          // TEACH_ENABLED (default true)
+	TeachModel         string        // TEACH_MODEL (default gemini-3-flash-preview)
+	TeachThinking      string        // TEACH_THINKING_LEVEL (default low)
+	TeachTimeout       time.Duration // total deadline per teach call (default 20s)
+	TeachRetentionDays int           // expiresAt = now + this on every write (default 90)
+	TeachQuotaDaily    int           // per-account lessons/day (default 50)
+	TeachHardDaily     int           // gateway-wide lessons/day, all accounts together (default 100)
+	TeachWorkers       int           // worker goroutines (default 2)
+	TeachQueue         int           // bounded queue capacity; full drops (default 64)
+
 	// LeaseSecret signs the offline entitlement leases the gateway hands to
 	// entitled devices. The sidecar verifies them with the same value, so the
 	// two must match: changing it here without shipping a matching sidecar
@@ -228,6 +245,16 @@ func Load() (Config, error) {
 		STTQuotaRPM:   envInt("STT_QUOTA_RPM", 15),
 		STTQuotaDaily: envInt("STT_QUOTA_DAILY", 300),
 		STTHardDaily:  envInt("STT_HARD_DAILY", 600),
+
+		TeachEnabled:       envBool("TEACH_ENABLED", true),
+		TeachModel:         envStr("TEACH_MODEL", "gemini-3-flash-preview"),
+		TeachThinking:      envStr("TEACH_THINKING_LEVEL", "low"),
+		TeachTimeout:       envDuration("TEACH_TIMEOUT", 20*time.Second),
+		TeachRetentionDays: envInt("TEACH_RETENTION_DAYS", 90),
+		TeachQuotaDaily:    envInt("TEACH_QUOTA_DAILY", 50),
+		TeachHardDaily:     envInt("TEACH_HARD_DAILY", 100),
+		TeachWorkers:       envInt("TEACH_WORKERS", 2),
+		TeachQueue:         envInt("TEACH_QUEUE", 64),
 	}
 	if cfg.AdminToken == "" {
 		return Config{}, fmt.Errorf("ADMIN_TOKEN is required")
