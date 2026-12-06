@@ -299,16 +299,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Identical shape to the Answer one: off means unregistered, on means a
     /// plain Carbon hotkey with no permission to wait for.
     private func syncControlHotkey() {
-        let prefs = Preferences.shared
-        guard prefs.controlHotkeyEnabled else {
-            controlHotkeyManager.unregister()
-            return
-        }
-        controlHotkeyManager.reregister(
-            keyCode: prefs.controlHotkeyKeyCode,
-            modifiers: prefs.controlHotkeyModifiers
-        )
-        AppLog.log("Control hotkey \(controlHotkeyManager.isRegistered ? "registered" : "FAILED to register"): \(KeyCombo.display(keyCode: prefs.controlHotkeyKeyCode, modifiers: prefs.controlHotkeyModifiers))")
+        // Suno Control is deactivated: never claim the hotkey combination.
+        // See ControlFlow.disabled — one flag to flip to re-enable. The live
+        // wiring is kept below for re-enabling.
+        // let prefs = Preferences.shared
+        // guard prefs.controlHotkeyEnabled else {
+        //     controlHotkeyManager.unregister()
+        //     return
+        // }
+        // controlHotkeyManager.reregister(
+        //     keyCode: prefs.controlHotkeyKeyCode,
+        //     modifiers: prefs.controlHotkeyModifiers
+        // )
+        // AppLog.log("Control hotkey \(controlHotkeyManager.isRegistered ? "registered" : "FAILED to register"): \(KeyCombo.display(keyCode: prefs.controlHotkeyKeyCode, modifiers: prefs.controlHotkeyModifiers))")
+        controlHotkeyManager.unregister()
     }
 
     /// Advance to the next voice and show it. The tone hotkey calls exactly

@@ -120,6 +120,13 @@ private final class CapsuleHitView: NSView {
 // MARK: - The loop
 
 final class ControlFlow: NSObject {
+    /// Master kill-switch: Suno Control is deactivated for now. The whole
+    /// stack (ControlFlow/Client/Executor, the gateway /control route, the
+    /// sidecar proxy) stays in the codebase; this flag stops every entry
+    /// point from starting a run so the feature is inert. Set to false to
+    /// re-enable.
+    static let disabled = true
+
     enum State { case idle, recording, running }
 
     private(set) var state: State = .idle
@@ -192,6 +199,7 @@ final class ControlFlow: NSObject {
     /// The control hotkey fired. Idle → start recording the goal; running →
     /// stop the loop.
     func toggle() {
+        guard !Self.disabled else { return }
         guard !isBusy() else {
             NSSound.beep()
             AppLog.log("Control press ignored — dictation or Suno Answer is active")
@@ -213,6 +221,7 @@ final class ControlFlow: NSObject {
     }
 
     private func startRecording() {
+        guard !Self.disabled else { return }
         guard TextInjector.hasAccessibilityPermission else {
             ControlExecutor.promptForAccessibilityPermissionIfNeeded()
             ControlLog.event(ControlLog.newRunID(), "blocked: Accessibility permission not granted")
